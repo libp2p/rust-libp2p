@@ -67,6 +67,10 @@ where
         cx: &mut Context,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+
         let mut this = self.project();
 
         // Grab the item to copy from.
@@ -117,6 +121,7 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
+        io,
         pin::Pin,
         task::{Context, Poll},
     };
@@ -179,6 +184,22 @@ mod tests {
         let mut data = Vec::new();
         wrapper.read_to_end(&mut data).await.unwrap();
         assert_eq!(data, b"hello world");
+    }
+
+    #[test]
+    fn empty_read_does_not_poll_inner_stream() {
+        let mut polled = false;
+        let inner = stream::poll_fn::<io::Result<Vec<u8>>, _>(|_| {
+            polled = true;
+            Poll::Pending
+        });
+        let mut rws = RwStreamSink::new(inner);
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+
+        let result = Pin::new(&mut rws).poll_read(&mut cx, &mut []);
+
+        assert!(matches!(result, Poll::Ready(Ok(0))), "got {result:?}");
+        assert!(!polled);
     }
 
     #[tokio::test]
