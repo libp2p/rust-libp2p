@@ -169,7 +169,7 @@ where
         // the dialing succeeds on the wire, then after 20 seconds you poll, then depending on
         // which gets polled first, the outcome will be success or failure.
 
-        let mut this = self.project();
+        let this = self.project();
 
         match TryFuture::try_poll(this.inner, cx) {
             Poll::Pending => {}
