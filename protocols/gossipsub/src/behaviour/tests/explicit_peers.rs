@@ -128,25 +128,32 @@ fn test_handle_graft_explicit_peer() {
 
     let peer = peers.first().unwrap();
 
-    gs.handle_graft(peer, topic_hashes.clone());
+    let unknown_topic = Topic::new("unknown").hash();
+    let mut grafted_topics = topic_hashes.clone();
+    grafted_topics.push(unknown_topic.clone());
+    gs.handle_graft(peer, grafted_topics);
 
     // peer got not added to mesh
     assert!(gs.mesh[&topic_hashes[0]].is_empty());
     assert!(gs.mesh[&topic_hashes[1]].is_empty());
 
-    // check prunes
+    // the GRAFT is rejected with one PRUNE per known topic, without peer exchange
     let (control_msgs, _) = count_control_msgs(queues, |peer_id, m| {
         peer_id == peer
             && match m {
-                RpcOut::Prune(Prune { topic_hash, .. }) => {
+                RpcOut::Prune(Prune {
+                    topic_hash, peers, ..
+                }) => {
+                    assert!(peers.is_empty(), "PX sent to explicit peer");
+                    assert_ne!(topic_hash, &unknown_topic, "Prune sent for unknown topic");
                     topic_hash == &topic_hashes[0] || topic_hash == &topic_hashes[1]
                 }
                 _ => false,
             }
     });
     assert_eq!(
-        control_msgs, 0,
-        "Prunes sent when grafting from explicit peer"
+        control_msgs, 2,
+        "Expected one prune per topic when grafting from explicit peer"
     );
 }
 
