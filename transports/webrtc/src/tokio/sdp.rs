@@ -38,16 +38,53 @@ pub(crate) fn answer(
     .unwrap()
 }
 
-/// Creates the SDP offer used by the server.
+/// The prefix of a server ufrag that selects webrtc-direct v2 (no SDP munging).
+pub(crate) const V2_PREFIX: &str = "libp2p+webrtc+v2/";
+
+/// RFC 8839, section 5.4: `ice-char = ALPHA / DIGIT / "+" / "/"`.
+fn is_ice_chars(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
+
+/// An ICE ufrag: 4 to 256 `ice-char`s.
+pub(crate) fn is_ice_ufrag(value: &str) -> bool {
+    (4..=256).contains(&value.len()) && is_ice_chars(value)
+}
+
+/// An ICE password: 22 to 256 `ice-char`s.
+pub(crate) fn is_ice_pwd(value: &str) -> bool {
+    (22..=256).contains(&value.len()) && is_ice_chars(value)
+}
+
+/// Creates the SDP offer used by the server: the client's ufrag and password as they
+/// arrived (equal for v1; for v2 the password comes from our ufrag).
 ///
 /// Certificate verification is disabled which is why we hardcode a dummy fingerprint here.
-pub(crate) fn offer(addr: SocketAddr, client_ufrag: &str) -> RTCSessionDescription {
+pub(crate) fn offer(
+    addr: SocketAddr,
+    client_ufrag: &str,
+    client_pwd: &str,
+) -> RTCSessionDescription {
     let offer = render_description(
         CLIENT_SESSION_DESCRIPTION,
         addr,
         Fingerprint::FF,
         client_ufrag,
     );
+    // `render_description` sets the password to the ufrag (v1); put the real one in.
+    let rendered_pwd = format!("a=ice-pwd:{client_ufrag}");
+    let offer: String = offer
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.trim_end() == rendered_pwd {
+                line.replacen(&rendered_pwd, &format!("a=ice-pwd:{client_pwd}"), 1)
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
 
     tracing::trace!(offer=%offer, "Created SDP offer");
 
@@ -142,3 +179,38 @@ a=setup:actpass
 a=sctp-port:5000
 a=max-message-size:16384
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ice_ufrag_and_pwd_grammar() {
+        assert!(is_ice_ufrag("abcd"));
+        assert!(is_ice_ufrag("libp2p+webrtc+v2/Xy9+/aaaaaaaaaaaaaaaaaaaa"));
+        assert!(!is_ice_ufrag("abc"));
+        assert!(!is_ice_ufrag("ab:cd"));
+        assert!(!is_ice_ufrag("abcd\r\na=x"));
+        assert!(!is_ice_ufrag(&"a".repeat(257)));
+        assert!(is_ice_pwd(&"a".repeat(22)));
+        assert!(!is_ice_pwd(&"a".repeat(21)));
+        assert!(!is_ice_pwd("aaaaaaaaaaaaaaaaaaaaa-"));
+    }
+
+    #[test]
+    fn the_offer_carries_the_client_password() {
+        let addr = "192.0.2.1:9001".parse().unwrap();
+        let pwd = "PWDpwdPWDpwdPWDpwd1234";
+        let offer = offer(addr, "cUfr", pwd).sdp;
+        assert!(offer.contains("a=ice-ufrag:cUfr"), "{offer}");
+        assert!(offer.contains(&format!("a=ice-pwd:{pwd}")), "{offer}");
+        assert!(!offer.contains("a=ice-pwd:cUfr"), "{offer}");
+        // v1: password equals the ufrag.
+        let v1 = offer_v1(addr);
+        assert!(v1.contains("a=ice-pwd:libp2p+webrtc+v1/abcd"), "{v1}");
+    }
+
+    fn offer_v1(addr: SocketAddr) -> String {
+        offer(addr, "libp2p+webrtc+v1/abcd", "libp2p+webrtc+v1/abcd").sdp
+    }
+}

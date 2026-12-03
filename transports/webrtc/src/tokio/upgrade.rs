@@ -85,15 +85,42 @@ pub(crate) async fn inbound(
     config: RTCConfiguration,
     udp_mux: Arc<dyn UDPMux + Send + Sync>,
     server_fingerprint: Fingerprint,
-    remote_ufrag: String,
+    server_ufrag: String,
+    client_ufrag: String,
     id_keys: identity::Keypair,
 ) -> Result<(PeerId, Connection), Error> {
-    tracing::debug!(address=%addr, ufrag=%remote_ufrag, "new inbound connection from address");
+    tracing::debug!(address=%addr, %server_ufrag, %client_ufrag, "new inbound connection from address");
 
-    let peer_connection = new_inbound_connection(addr, config, udp_mux, &remote_ufrag).await?;
+    // v2 (no SDP munging): the client keeps its own ICE credentials and puts its password
+    // into our ufrag; we answer with that ufrag as our credentials. v1: the client munged
+    // its offer so that both ufrags (and passwords) are the same.
+    let (local_credentials, offer_ufrag, offer_pwd) = match server_ufrag
+        .strip_prefix(sdp::V2_PREFIX)
+    {
+        Some(client_pwd) => {
+            if !sdp::is_ice_pwd(client_pwd) {
+                return Err(Error::Internal(
+                        "webrtc-direct v2: the client password in the ufrag is not a valid ICE password"
+                            .into(),
+                    ));
+            }
+            (
+                server_ufrag.clone(),
+                client_ufrag.clone(),
+                client_pwd.to_owned(),
+            )
+        }
+        None => (
+            client_ufrag.clone(),
+            client_ufrag.clone(),
+            client_ufrag.clone(),
+        ),
+    };
+
+    let peer_connection = new_inbound_connection(addr, config, udp_mux, &local_credentials).await?;
     let noise_channel_open_rx = create_noise_data_channel(&peer_connection).await?;
 
-    let offer = sdp::offer(addr, &remote_ufrag);
+    let offer = sdp::offer(addr, &offer_ufrag, &offer_pwd);
     tracing::debug!(?offer, "calculated SDP offer for inbound connection");
     peer_connection.set_remote_description(offer).await?;
 
