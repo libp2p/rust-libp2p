@@ -94,6 +94,10 @@ pub(crate) async fn inbound(
     // v2 (no SDP munging): the client keeps its own ICE credentials and puts its password
     // into our ufrag; we answer with that ufrag as our credentials. v1: the client munged
     // its offer so that both ufrags (and passwords) are the same.
+    //
+    // Anything without the v2 prefix is handled as v1, also without the `libp2p+webrtc+v1/`
+    // prefix the spec asks to require: the listener has always accepted that, and refusing
+    // it would break existing dialers.
     let (local_credentials, offer_ufrag, offer_pwd) = match server_ufrag
         .strip_prefix(sdp::V2_PREFIX)
     {

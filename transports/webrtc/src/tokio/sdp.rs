@@ -85,6 +85,12 @@ pub(crate) fn offer(
             }
         })
         .collect();
+    // If the template ever stops rendering that line, fail loudly instead of offering the
+    // wrong password.
+    assert!(
+        client_pwd == client_ufrag || offer.contains(&format!("a=ice-pwd:{client_pwd}")),
+        "the SDP template no longer renders `a=ice-pwd:<ufrag>`"
+    );
 
     tracing::trace!(offer=%offer, "Created SDP offer");
 
