@@ -101,6 +101,27 @@ impl Config {
         }
     }
 
+    /// Set the TLS key exchange groups offered when dialing and accepted when listening.
+    ///
+    /// The default is [`libp2p_tls::KeyExchange::PreferPostQuantum`].
+    pub fn key_exchange(mut self, key_exchange: libp2p_tls::KeyExchange) -> Self {
+        self.client_tls_config = Arc::new(
+            QuicClientConfig::try_from(
+                libp2p_tls::make_client_config_with_key_exchange(&self.keypair, None, key_exchange)
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        self.server_tls_config = Arc::new(
+            QuicServerConfig::try_from(
+                libp2p_tls::make_server_config_with_key_exchange(&self.keypair, key_exchange)
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        self
+    }
+
     /// Set the upper bound to the max UDP payload size that MTU discovery will search for.
     pub fn mtu_upper_bound(mut self, value: u16) -> Self {
         self.mtu_discovery_config
