@@ -1,7 +1,7 @@
 ## 0.15.0
 
 - Add `Config::key_exchange` to offer and accept the X25519MLKEM768 key exchange group only.
-  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6847](https://github.com/libp2p/rust-libp2p/pull/6847).
 
 - Defer `Incoming::accept()` to the connection pool's per-connection task so the
   inbound handshake's first step no longer runs on the swarm task.
