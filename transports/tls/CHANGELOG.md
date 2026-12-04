@@ -1,5 +1,9 @@
 ## 0.8.0
 
+- Add `KeyExchange` and `Config::with_key_exchange`, `make_client_config_with_key_exchange` and
+  `make_server_config_with_key_exchange`, to offer and accept the X25519MLKEM768 group only.
+  See [PR 6847](https://github.com/libp2p/rust-libp2p/pull/6847).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 

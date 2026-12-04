@@ -266,6 +266,26 @@ fn concurrent_connections_and_streams_tokio() {
         .quickcheck(prop::<quic::tokio::Provider> as fn(_, _) -> _);
 }
 
+#[cfg(feature = "tokio")]
+#[tokio::test]
+async fn require_post_quantum_key_exchange() {
+    let strict = |cfg: &mut quic::Config| {
+        *cfg = cfg
+            .clone()
+            .key_exchange(libp2p_tls::KeyExchange::RequirePostQuantum)
+    };
+    let (_, mut listener) = create_transport::<quic::tokio::Provider>(strict);
+    let (_, mut strict_dialer) = create_transport::<quic::tokio::Provider>(strict);
+    let (_, mut default_dialer) = create_default_transport::<quic::tokio::Provider>();
+
+    let addr = start_listening(&mut listener, "/ip4/127.0.0.1/udp/0/quic-v1").await;
+
+    // A dialer that requires the hybrid group and one that only prefers it both connect.
+    // A dialer without the hybrid group is refused; `libp2p-tls` tests that.
+    connect(&mut listener, &mut strict_dialer, addr.clone()).await;
+    connect(&mut listener, &mut default_dialer, addr).await;
+}
+
 #[expect(deprecated)]
 #[cfg(feature = "tokio")]
 #[tokio::test]

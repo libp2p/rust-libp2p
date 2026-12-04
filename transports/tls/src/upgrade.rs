@@ -60,6 +60,18 @@ impl Config {
             client: crate::make_client_config(identity, None)?,
         })
     }
+
+    /// Like [`Config::new`], with the key exchange groups `key_exchange` allows
+    /// for both inbound and outbound connections.
+    pub fn with_key_exchange(
+        identity: &identity::Keypair,
+        key_exchange: crate::KeyExchange,
+    ) -> Result<Self, certificate::GenError> {
+        Ok(Self {
+            server: crate::make_server_config_with_key_exchange(identity, key_exchange)?,
+            client: crate::make_client_config_with_key_exchange(identity, None, key_exchange)?,
+        })
+    }
 }
 
 impl UpgradeInfo for Config {
