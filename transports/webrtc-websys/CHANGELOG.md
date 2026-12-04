@@ -7,6 +7,9 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Detect when the browser interrupts a connection in the error handler, and then
+  notify the poller of the `Connection` by yielding an error.
+
 ## 0.5.0
 
 - Require `getrandom/js` feature only under `wasm` target.
