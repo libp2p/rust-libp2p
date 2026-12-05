@@ -67,11 +67,31 @@ impl Control {
     /// Accept inbound streams for the provided protocol.
     ///
     /// To stop accepting streams, simply drop the returned [`IncomingStreams`] handle.
+    ///
+    /// This uses a channel buffer size of `0` (meaning at most one negotiated inbound stream can
+    /// wait to be polled by [`IncomingStreams`] before additional concurrent streams are dropped).
+    /// To queue a burst of concurrent inbound streams, use [`Control::accept_with_buffer`].
     pub fn accept(
         &mut self,
         protocol: StreamProtocol,
     ) -> Result<IncomingStreams, AlreadyRegistered> {
-        Shared::lock(&self.shared).accept(protocol)
+        self.accept_with_buffer(protocol, 0)
+    }
+
+    /// Accept inbound streams for the provided protocol with a bounded queue of `buffer` streams.
+    ///
+    /// Negotiated inbound streams are handed off from the swarm poll via `try_send`. If the
+    /// [`IncomingStreams`] consumer is not polled fast enough to drain concurrent arrivals, up to
+    /// `buffer` streams (plus one per sender slot) are queued before additional streams are
+    /// dropped.
+    ///
+    /// To stop accepting streams, simply drop the returned [`IncomingStreams`] handle.
+    pub fn accept_with_buffer(
+        &mut self,
+        protocol: StreamProtocol,
+        buffer: usize,
+    ) -> Result<IncomingStreams, AlreadyRegistered> {
+        Shared::lock(&self.shared).accept_with_buffer(protocol, buffer)
     }
 }
 
