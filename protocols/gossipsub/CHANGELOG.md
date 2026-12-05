@@ -1,8 +1,8 @@
 ## 0.51.0
 
-- Keep existing fanout peers when topping up the fanout on publish. Previously the fanout was
-  replaced by the newly selected peers, which emptied it when no new peers were available.
-  See [PR 6730](https://github.com/libp2p/rust-libp2p/pull/6730).
+- Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
+  as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
+  See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
 
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).

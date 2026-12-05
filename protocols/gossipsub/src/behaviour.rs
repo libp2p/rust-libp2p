@@ -840,9 +840,7 @@ where
                     tracing::debug!("RANDOM PEERS: Got {:?} peers", new_peers.len());
                     tracing::debug!(?new_peers, "Peers added to fanout");
                     self.fanout
-                        .entry(topic_hash.clone())
-                        .or_default()
-                        .extend(new_peers.iter().copied());
+                        .insert(topic_hash.clone(), new_peers.clone().into_iter().collect());
                     recipients.extend(new_peers);
                 }
                 self.fanout_last_pub
@@ -1532,8 +1530,17 @@ where
         let is_outbound = connected_peer.outbound;
 
         // we don't GRAFT to/from explicit peers; complain loudly if this happens
+        // and reject the GRAFT with a PRUNE for each topic we know, without PX
         if self.explicit_peers.contains(peer_id) {
-            tracing::warn!(peer=%peer_id, "GRAFT: ignoring request from direct peer");
+            tracing::warn!(peer=%peer_id, "GRAFT: rejecting request from direct peer");
+            let known_topics = topics
+                .into_iter()
+                .filter(|topic_hash| self.mesh.contains_key(topic_hash))
+                .collect::<HashSet<_>>();
+            for topic_hash in known_topics {
+                let prune = self.make_prune(&topic_hash, peer_id, false, false);
+                self.send_message(*peer_id, RpcOut::Prune(prune));
+            }
             return;
         }
 
