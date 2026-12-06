@@ -3,7 +3,7 @@ name = "libp2p-noise"
 edition.workspace = true
 rust-version = { workspace = true }
 description = "Cryptographic handshake protocol using the noise framework."
-version = "0.47.0"
+version = "0.48.0"
 authors = ["Parity Technologies <admin@parity.io>"]
 license = "MIT"
 repository = "https://github.com/libp2p/rust-libp2p"
@@ -33,9 +33,10 @@ snow = { version = "0.10", features = ["default-resolver", "default-resolver-cry
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
-futures_ringbuf = "0.4"
 quickcheck = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
+tokio = { workspace = true, features = ["io-util"] }
+tokio-util = { workspace = true, features = ["compat"] }
+tracing-test = { workspace = true }
 libp2p-identity = { workspace = true, features = ["rand"] }
 
 # Passing arguments to the docsrs builder in order to properly document cfg's.

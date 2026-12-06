@@ -1,6 +1,13 @@
 ## 0.49.0
 
 - Rank DNS-only addresses in the "other" smart-dialing tier, keeping localhost in the private tier.
+  See [PR #6674](https://github.com/libp2p/rust-libp2p/pull/6674).
+
+- Return `true` from `PeerAddresses::on_swarm_event` on a transport dial failure only if a cached
+  address was removed.
+
+- Raise MSRV to 1.89.0.
+  See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
 - Contain panics in the per-connection task and report the connection as closed.
   See [PR #6672](https://github.com/libp2p/rust-libp2p/pull/6672).

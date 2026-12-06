@@ -1530,8 +1530,17 @@ where
         let is_outbound = connected_peer.outbound;
 
         // we don't GRAFT to/from explicit peers; complain loudly if this happens
+        // and reject the GRAFT with a PRUNE for each topic we know, without PX
         if self.explicit_peers.contains(peer_id) {
-            tracing::warn!(peer=%peer_id, "GRAFT: ignoring request from direct peer");
+            tracing::warn!(peer=%peer_id, "GRAFT: rejecting request from direct peer");
+            let known_topics = topics
+                .into_iter()
+                .filter(|topic_hash| self.mesh.contains_key(topic_hash))
+                .collect::<HashSet<_>>();
+            for topic_hash in known_topics {
+                let prune = self.make_prune(&topic_hash, peer_id, false, false);
+                self.send_message(*peer_id, RpcOut::Prune(prune));
+            }
             return;
         }
 
@@ -1764,6 +1773,15 @@ where
             .peer_score
             .below_threshold(peer_id, |ts| ts.accept_px_threshold);
         for (topic_hash, px, backoff) in prune_data {
+            if !self.mesh.contains_key(&topic_hash) {
+                tracing::debug!(
+                    peer=%peer_id,
+                    topic=%topic_hash,
+                    "PRUNE: Received prune for unknown topic from peer"
+                );
+                continue;
+            }
+
             if self.remove_peer_from_mesh(peer_id, &topic_hash, backoff, true) {
                 #[cfg(feature = "metrics")]
                 if let Some(m) = self.metrics.as_mut() {
@@ -1973,10 +1991,13 @@ where
             }
         }
 
-        // Check the validity of the message
-        // Peers get penalized if this message is invalid. We don't add it to the duplicate cache
-        // and instead continually penalize peers that repeatedly send this message.
-        if !self.message_is_valid(&msg_id, &mut raw_message, propagation_source) {
+        // Check the validity of the message and that we are subscribed to its topic. Peers get
+        // penalized if this message is invalid. We don't add it to the duplicate cache and
+        // instead continually penalize peers that repeatedly send this message. Messages for
+        // topics we are not subscribed to are not cached or scored either.
+        if !self.message_is_valid(&msg_id, &mut raw_message, propagation_source)
+            || !self.mesh.contains_key(&message.topic)
+        {
             return;
         }
 
@@ -2012,26 +2033,14 @@ where
         // Add the message to our memcache
         self.mcache.put(&msg_id, raw_message.clone());
 
-        // Dispatch the message to the user if we are subscribed to any of the topics
-        #[allow(
-            clippy::map_entry,
-            reason = "False positive, see rust-lang/rust-clippy#14449."
-        )]
-        if self.mesh.contains_key(&message.topic) {
-            tracing::debug!("Sending received message to user");
-            self.events
-                .push_back(ToSwarm::GenerateEvent(Event::Message {
-                    propagation_source: *propagation_source,
-                    message_id: msg_id.clone(),
-                    message,
-                }));
-        } else {
-            tracing::debug!(
-                topic=%message.topic,
-                "Received message on a topic we are not subscribed to"
-            );
-            return;
-        }
+        // Dispatch the message to the user
+        tracing::debug!("Sending received message to user");
+        self.events
+            .push_back(ToSwarm::GenerateEvent(Event::Message {
+                propagation_source: *propagation_source,
+                message_id: msg_id.clone(),
+                message,
+            }));
 
         // forward the message to mesh peers, if no validation is required
         if !self.config.validate_messages() {
@@ -3320,14 +3329,15 @@ where
                     m.dec_topic_peers(topic);
                 }
 
-                #[cfg(feature = "partial-messages")]
-                self.partial_messages_extension.peer_disconnected(peer_id);
-
                 // remove from fanout
                 self.fanout
                     .get_mut(topic)
                     .map(|peers| peers.remove(&peer_id));
             }
+
+            // A peer that never subscribed can still have partial message state.
+            #[cfg(feature = "partial-messages")]
+            self.partial_messages_extension.peer_disconnected(peer_id);
 
             // Forget px and outbound status for this peer
             self.px_peers.remove(&peer_id);
@@ -3442,7 +3452,15 @@ where
             );
         }
 
-        Ok(Handler::new(peer_id, self.config.protocol_config(), queue))
+        Ok(Handler::new(
+            peer_id,
+            self.config.protocol_config(),
+            queue,
+            #[cfg(feature = "metrics")]
+            self.metrics
+                .as_ref()
+                .map(|m| m.removed_queued_messages.clone()),
+        ))
     }
 
     fn handle_established_outbound_connection(
@@ -3481,7 +3499,15 @@ where
             );
         }
 
-        Ok(Handler::new(peer_id, self.config.protocol_config(), queue))
+        Ok(Handler::new(
+            peer_id,
+            self.config.protocol_config(),
+            queue,
+            #[cfg(feature = "metrics")]
+            self.metrics
+                .as_ref()
+                .map(|m| m.removed_queued_messages.clone()),
+        ))
     }
 
     fn on_connection_handler_event(
@@ -3615,14 +3641,9 @@ where
                                 continue;
                             };
 
-                            // Remove messages from the queue.
-                            #[allow(unused)]
-                            let removed = peer.messages.remove_data_messages(&message_ids);
-
                             #[cfg(feature = "metrics")]
                             if let Some(metrics) = self.metrics.as_mut() {
                                 metrics.register_idontwant(message_ids.len());
-                                metrics.register_removed_messages(removed);
                             }
 
                             for message_id in message_ids {
