@@ -431,12 +431,19 @@ struct InboundRetryLimiter {
     validation: InboundAddressValidation,
     /// Budgets of the source addresses seen so far, see [`Self::bucket_key`].
     buckets: LruCache<IpAddr, TokenBucket>,
+    /// Budget shared by all source addresses, so that an attacker spoofing
+    /// source addresses does not get a fresh [`Self::buckets`] budget per
+    /// address.
+    ///
+    /// [`None`] unless validation is [`InboundAddressValidation::RateLimited`].
+    global: Option<TokenBucket>,
 }
 
 /// Maximum number of remembered source addresses, 4096 ≈ 400 KB.
 const MAX_BUCKETS: usize = 4096;
 
-/// Budget of unvalidated connection attempts of a single source address.
+/// Budget of unvalidated connection attempts, either of a single source
+/// address or of all of them together.
 #[derive(Debug, Clone, Copy)]
 struct TokenBucket {
     capacity: f64,
@@ -468,9 +475,16 @@ impl TokenBucket {
 
 impl InboundRetryLimiter {
     fn new(validation: InboundAddressValidation) -> Self {
+        let global = match validation {
+            InboundAddressValidation::RateLimited { global, .. } => {
+                Some(TokenBucket::new(global.burst, global.refill_per_second))
+            }
+            InboundAddressValidation::Disabled | InboundAddressValidation::Always => None,
+        };
         Self {
             validation,
             buckets: LruCache::new(MAX_BUCKETS),
+            global,
         }
     }
 
@@ -483,11 +497,7 @@ impl InboundRetryLimiter {
         // listeners, so they key and check as plain IPv4 addresses.
         let remote = remote.to_canonical();
 
-        let InboundAddressValidation::RateLimited {
-            burst,
-            refill_per_second,
-        } = self.validation
-        else {
+        let InboundAddressValidation::RateLimited { per_source, .. } = self.validation else {
             return matches!(self.validation, InboundAddressValidation::Disabled);
         };
 
@@ -498,16 +508,33 @@ impl InboundRetryLimiter {
 
         let key = Self::bucket_key(remote);
 
-        let bucket = self
-            .buckets
-            .entry(key)
-            .or_insert(TokenBucket::new(burst, refill_per_second));
+        let bucket = self.buckets.entry(key).or_insert(TokenBucket::new(
+            per_source.burst,
+            per_source.refill_per_second,
+        ));
 
         bucket.refill();
         if bucket.tokens < 1.0 {
             return false;
         }
         bucket.tokens -= 1.0;
+
+        // The shared budget is checked after the per-source one, so that
+        // attempts rejected by their own source never consume it.
+        // go-libp2p's `rate.Limiter.Allow` follows the same order of checks,
+        // but cannot hand a token back once taken; owning the buckets here, we
+        // refund the source's token instead of draining its budget for a
+        // rejection it did not cause.
+        let global = self
+            .global
+            .as_mut()
+            .expect("the global budget is set for `RateLimited`");
+        global.refill();
+        if global.tokens < 1.0 {
+            bucket.tokens += 1.0;
+            return false;
+        }
+        global.tokens -= 1.0;
 
         true
     }
@@ -533,14 +560,37 @@ mod retry_limiter_tests {
     use std::num::NonZeroU32;
 
     use super::*;
+    use crate::RateLimit;
 
     const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     const OTHER_PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(5, 6, 7, 8));
 
-    fn rate_limited(burst: u32, refill_per_second: f64) -> InboundAddressValidation {
-        InboundAddressValidation::RateLimited {
+    fn rate_limit(burst: u32, refill_per_second: f64) -> RateLimit {
+        RateLimit {
             burst: NonZeroU32::new(burst).expect("burst must be non-zero"),
             refill_per_second,
+        }
+    }
+
+    /// A per-source budget of `burst`/`refill_per_second` paired with a global
+    /// budget large enough never to bind, so that the test only exercises the
+    /// per-source limits.
+    fn rate_limited(burst: u32, refill_per_second: f64) -> InboundAddressValidation {
+        InboundAddressValidation::RateLimited {
+            per_source: rate_limit(burst, refill_per_second),
+            global: rate_limit(1_000_000, 1_000.0),
+        }
+    }
+
+    /// Both budgets explicitly, `(per_source, global)`, each as
+    /// `(burst, refill_per_second)`.
+    fn rate_limited_globally(
+        per_source: (u32, f64),
+        global: (u32, f64),
+    ) -> InboundAddressValidation {
+        InboundAddressValidation::RateLimited {
+            per_source: rate_limit(per_source.0, per_source.1),
+            global: rate_limit(global.0, global.1),
         }
     }
 
@@ -596,6 +646,17 @@ mod retry_limiter_tests {
             .expect("monotonic clock must have started before the simulated idle period");
     }
 
+    /// Pretends the shared budget was drained `elapsed` ago, so that the next
+    /// call to [`InboundRetryLimiter::allow_without_retry`] refills it as if
+    /// that much time had passed.
+    fn backdate_global(limiter: &mut InboundRetryLimiter, elapsed: Duration) {
+        let bucket = limiter.global.as_mut().expect("global budget must exist");
+        bucket.tokens = 0.0;
+        bucket.last_refill = Instant::now()
+            .checked_sub(elapsed)
+            .expect("monotonic clock must have started before the simulated idle period");
+    }
+
     #[test]
     fn rate_limited_refills_over_time_without_exceeding_burst() {
         let mut limiter = InboundRetryLimiter::new(rate_limited(4, 0.1));
@@ -618,6 +679,121 @@ mod retry_limiter_tests {
     }
 
     #[test]
+    fn global_budget_caps_all_sources_combined() {
+        // Every source gets a fresh per-source budget, exactly as an attacker
+        // spoofing source addresses would, but the shared budget caps all of
+        // them together.
+        let mut limiter = InboundRetryLimiter::new(rate_limited_globally((4, 0.1), (6, 0.1)));
+
+        let sources: Vec<IpAddr> = (0..20)
+            .map(|i| IpAddr::V4(Ipv4Addr::new(10, 0, 0, i + 1)))
+            .collect();
+
+        // The first `global.burst` attempts pass, ...
+        for source in sources.iter().take(6) {
+            assert!(limiter.allow_without_retry(*source));
+        }
+        // ... and every further attempt is sent to a Retry round trip, whatever
+        // its source, even though each of those sources still has budget left
+        // of its own.
+        for source in &sources[6..] {
+            assert!(!limiter.allow_without_retry(*source));
+        }
+        assert!(
+            !limiter.allow_without_retry(sources[0]),
+            "the shared budget applies to already-seen sources too"
+        );
+
+        let global = limiter
+            .global
+            .as_ref()
+            .expect("rate limiting is configured with a global budget");
+        assert!(
+            global.tokens < 1.0,
+            "the shared budget must be spent, it is {}",
+            global.tokens
+        );
+    }
+
+    #[test]
+    fn global_budget_refills_over_time() {
+        let mut limiter = InboundRetryLimiter::new(rate_limited_globally((4, 0.1), (4, 0.1)));
+
+        for _ in 0..4 {
+            assert!(limiter.allow_without_retry(PEER));
+        }
+        assert!(!limiter.allow_without_retry(PEER));
+
+        // The shared budget accrues one token every 10 seconds as well, and
+        // `OTHER_PEER` still has a full budget of its own, so only the shared
+        // budget was keeping it in a Retry round trip.
+        backdate_global(&mut limiter, Duration::from_secs(11));
+        assert!(limiter.allow_without_retry(OTHER_PEER));
+        assert!(!limiter.allow_without_retry(OTHER_PEER));
+    }
+
+    #[test]
+    fn per_source_denial_does_not_consume_the_global_budget() {
+        let mut limiter = InboundRetryLimiter::new(rate_limited_globally((2, 0.1), (4, 0.1)));
+
+        for _ in 0..2 {
+            assert!(limiter.allow_without_retry(PEER));
+        }
+        let global = limiter
+            .global
+            .as_ref()
+            .expect("rate limiting is configured with a global budget");
+        let spent_by_own_budget = 4.0 - global.tokens;
+
+        // `PEER`'s own budget is spent: it must be sent to a Retry round trip,
+        // and those rejected attempts must not eat into the shared budget
+        // either.
+        for _ in 0..10 {
+            assert!(!limiter.allow_without_retry(PEER));
+        }
+        let global = limiter
+            .global
+            .as_ref()
+            .expect("rate limiting is configured with a global budget");
+        assert!(
+            (4.0 - global.tokens - spent_by_own_budget).abs() < 1e-3,
+            "rejections by the per-source budget must not consume global tokens, \
+             the shared budget is at {}",
+            global.tokens
+        );
+    }
+
+    #[test]
+    fn global_denial_refunds_the_source_budget() {
+        let mut limiter = InboundRetryLimiter::new(rate_limited_globally((4, 0.1), (1, 0.1)));
+
+        assert!(limiter.allow_without_retry(PEER));
+
+        // The shared budget is spent, so every source is sent to a Retry round
+        // trip from now on ...
+        for _ in 0..10 {
+            assert!(!limiter.allow_without_retry(OTHER_PEER));
+        }
+        // ... without the rejected attempts draining the budget of the source
+        // they were rejected for.
+        let other = limiter
+            .buckets
+            .get(&InboundRetryLimiter::bucket_key(OTHER_PEER))
+            .expect("budget must exist for this source");
+        assert!(
+            (other.tokens - 4.0).abs() < 1e-3,
+            "a rejection by the shared budget must be refunded to the source, \
+             its budget is at {}",
+            other.tokens
+        );
+
+        // Once the shared budget refills, the source can connect without a
+        // Retry again, using the budget it never lost.
+        backdate_global(&mut limiter, Duration::from_secs(11));
+        assert!(limiter.allow_without_retry(OTHER_PEER));
+    }
+
+    #[test]
     fn loopback_is_exempt() {
         let mut limiter = InboundRetryLimiter::new(rate_limited(4, 0.1));
 
@@ -628,6 +804,14 @@ mod retry_limiter_tests {
 
         // Exempt addresses never consume or occupy a budget.
         assert!(limiter.buckets.is_empty());
+        let global = limiter
+            .global
+            .as_ref()
+            .expect("rate limiting is configured with a global budget");
+        assert_eq!(
+            global.tokens, global.capacity,
+            "loopback attempts must not consume the global budget"
+        );
     }
 
     #[test]

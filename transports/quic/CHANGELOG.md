@@ -1,6 +1,9 @@
 ## 0.15.0
 
-- Rate-limit Retry for unvalidated inbound addresses.
+- Rate-limit Retry for unvalidated inbound addresses, with a budget per source
+  address (IPv4 exactly, IPv6 per /58 prefix) and a budget shared by all
+  sources, so that spoofing source addresses does not yield a fresh budget per
+  address.
   See [PR 6756](https://github.com/libp2p/rust-libp2p/pull/6756).
 
 - Defer `Incoming::accept()` to the connection pool's per-connection task so the

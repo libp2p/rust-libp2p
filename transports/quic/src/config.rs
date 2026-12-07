@@ -25,6 +25,17 @@ use quinn::{
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 
+/// Budget of unvalidated inbound connection attempts: a token bucket that
+/// starts out full at [`RateLimit::burst`] and refills at
+/// [`RateLimit::refill_per_second`] tokens per second.
+#[derive(Debug, Clone, Copy)]
+pub struct RateLimit {
+    /// Unvalidated attempts granted up front.
+    pub burst: NonZeroU32,
+    /// Steady-state refill rate, i.e. `0.1` is 6 attempts per minute.
+    pub refill_per_second: f64,
+}
+
 /// When to send a QUIC Retry packet to an inbound connection whose source
 /// address has not been validated yet, as described in RFC 9000 section 8.1.2.
 #[derive(Debug, Clone, Copy)]
@@ -33,9 +44,20 @@ pub enum InboundAddressValidation {
     Always,
     /// Validate a source address once it has spent its budget of unvalidated connection attempts.
     RateLimited {
-        /// Unvalidated attempts granted up front to each source address.
-        burst: NonZeroU32,
-        refill_per_second: f64,
+        /// Budget of each individual source address (IPv4 addresses exactly,
+        /// IPv6 addresses per /58 prefix).
+        per_source: RateLimit,
+        /// Budget shared by *all* source addresses.
+        ///
+        /// Without it an attacker spoofing source addresses, or controlling a
+        /// botnet, gets a fresh [`RateLimit::burst`] budget for every
+        /// address and can start an unlimited number of handshakes. This mirrors
+        /// the intent documented for go-libp2p's
+        /// `newVerifySourceAddressRateLimiter` ("allows maxAllowedConns / 2
+        /// unverified addresses to begin handshake"), which go-libp2p itself
+        /// never enforces: its `GlobalLimit` is left at zero, turning the
+        /// global bucket into `rate.Inf`.
+        global: RateLimit,
     },
 }
 
@@ -47,6 +69,10 @@ pub struct Config {
     pub handshake_timeout: Duration,
     /// When to send a Retry packet to inbound connections
     /// with an unvalidated source address.
+    ///
+    /// [`InboundAddressValidation::RateLimited`] limits unvalidated attempts
+    /// both per source address and globally, so that spoofing source addresses
+    /// does not yield a fresh budget per address.
     pub inbound_address_validation: InboundAddressValidation,
     /// Maximum duration of inactivity in ms to accept before timing out the connection.
     pub max_idle_timeout: u32,
@@ -107,8 +133,14 @@ impl Config {
             support_draft_29: false,
             handshake_timeout: Duration::from_secs(5),
             inbound_address_validation: InboundAddressValidation::RateLimited {
-                burst: NonZeroU32::new(4).expect("4 is non-zero"),
-                refill_per_second: 0.1,
+                per_source: RateLimit {
+                    burst: NonZeroU32::new(4).expect("4 is non-zero"),
+                    refill_per_second: 0.1,
+                },
+                global: RateLimit {
+                    burst: NonZeroU32::new(4).expect("4 is non-zero"),
+                    refill_per_second: 0.1,
+                },
             },
             max_idle_timeout: 10 * 1000,
             max_concurrent_stream_limit: 256,
