@@ -11,6 +11,7 @@ license = "MIT"
 [dependencies]
 futures = { workspace = true }
 futures-timer = { workspace = true }
+hashlink = { workspace = true }
 if-watch = { workspace = true }
 libp2p-core = { workspace = true }
 libp2p-tls = { workspace = true }
