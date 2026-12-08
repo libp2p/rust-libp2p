@@ -219,6 +219,17 @@ enum OutboundSubstreamState {
     Poisoned,
 }
 
+impl OutboundSubstreamState {
+    fn substream_mut(&mut self) -> Option<&mut Framed<Stream, GossipsubCodec>> {
+        match self {
+            OutboundSubstreamState::WaitingOutput(substream)
+            | OutboundSubstreamState::PendingSend(substream, _)
+            | OutboundSubstreamState::PendingFlush(substream) => Some(substream),
+            OutboundSubstreamState::Poisoned => None,
+        }
+    }
+}
+
 impl Handler {
     /// Builds a new [`Handler`].
     pub(crate) fn new(
@@ -358,6 +369,31 @@ impl EnabledHandler {
 
         // process outbound stream
         loop {
+            // The remote never writes on this stream. If there is anything to read, the remote
+            // has closed or reset its side, or it is misbehaving. Either way it no longer reads
+            // what we write here, and a write would not always fail: a muxer may accept data for
+            // a stream that the remote closed and dropped.
+            if let Some(substream) = self
+                .outbound_substream
+                .as_mut()
+                .and_then(OutboundSubstreamState::substream_mut)
+                && let Poll::Ready(read) = substream.poll_next_unpin(cx)
+            {
+                match read {
+                    None => {
+                        tracing::debug!(peer=%self.peer_id, "Outbound stream closed by remote")
+                    }
+                    Some(Err(error)) => {
+                        tracing::debug!(peer=%self.peer_id, "Outbound stream failed: {error}")
+                    }
+                    Some(Ok(_)) => {
+                        tracing::debug!(peer=%self.peer_id, "Remote wrote on our outbound stream")
+                    }
+                }
+                self.on_outbound_substream_lost();
+                break;
+            }
+
             match self
                 .outbound_substream
                 .replace(OutboundSubstreamState::Poisoned)
@@ -474,16 +510,22 @@ impl EnabledHandler {
                             return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(message));
                         }
                         Poll::Ready(Some(Err(error))) => {
-                            tracing::debug!("Failed to read from inbound stream: {error}");
-                            // Close this side of the stream. If the
-                            // peer is still around, they will re-establish their
-                            // outbound stream i.e. our inbound stream.
-                            self.inbound_substream =
-                                Some(InboundSubstreamState::Closing(substream));
+                            tracing::debug!(
+                                peer=%self.peer_id,
+                                "Failed to read from inbound stream: {error}"
+                            );
+                            // Drop the stream without closing it, which resets it. The peer then
+                            // sees its stream fail, and if it is still around it will
+                            // re-establish its outbound stream i.e. our inbound stream. Closing
+                            // our side instead would tell the peer nothing unless it reads from
+                            // the stream it writes on.
+                            drop(substream);
+                            self.inbound_substream = None;
+                            break;
                         }
                         // peer closed the stream
                         Poll::Ready(None) => {
-                            tracing::debug!("Inbound stream closed by remote");
+                            tracing::debug!(peer=%self.peer_id, "Inbound stream closed by remote");
                             self.inbound_substream =
                                 Some(InboundSubstreamState::Closing(substream));
                         }
