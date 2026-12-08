@@ -1,5 +1,11 @@
 ## 0.51.0
 
+- Count substream attempts over the last minute instead of over the whole life of the connection.
+  A connection whose substreams were replaced now and then had its handler disabled at the fifth
+  one, however far apart they were.
+- Open a new outbound substream after one failed, after a delay that doubles with each recent
+  attempt. The handler used to wait until something unrelated woke the connection.
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).

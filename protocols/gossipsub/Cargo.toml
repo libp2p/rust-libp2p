@@ -42,7 +42,10 @@ prometheus-client = { workspace = true, optional = true }
 
 [dev-dependencies]
 libp2p-core = { workspace = true }
+libp2p-plaintext = { workspace = true }
+libp2p-stream = { workspace = true }
 libp2p-swarm-test = { path = "../../swarm-test" }
+libp2p-yamux = { workspace = true }
 quickcheck = { workspace = true }
 tracing-test = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "macros"] }
