@@ -267,6 +267,23 @@ mod tests {
         );
     }
 
+    /// The client supports X25519MLKEM768 but sends an X25519 key share first, so the
+    /// strict server has to ask for the hybrid group with a HelloRetryRequest.
+    #[test]
+    fn strict_server_accepts_client_that_orders_x25519_first() {
+        let (a, b) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+        let mut provider = crypto_provider(KeyExchange::PreferPostQuantum);
+        provider.kx_groups = vec![kx_group::X25519, kx_group::X25519MLKEM768];
+        let client = client_config(&a, None, provider).unwrap();
+        let server =
+            make_server_config_with_key_exchange(&b, KeyExchange::RequirePostQuantum).unwrap();
+
+        assert_eq!(
+            handshake(client, server).unwrap(),
+            NamedGroup::X25519MLKEM768
+        );
+    }
+
     #[test]
     fn default_server_accepts_classical_client() {
         let (a, b) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
