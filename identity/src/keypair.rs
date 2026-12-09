@@ -22,7 +22,8 @@
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 use prost::Message;
 
@@ -32,7 +33,8 @@ use crate::ecdsa;
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 #[cfg(feature = "ed25519")]
 use crate::ed25519;
@@ -40,14 +42,18 @@ use crate::ed25519;
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 use crate::error::OtherVariantError;
+#[cfg(feature = "mldsa")]
+use crate::mldsa;
 #[cfg(any(
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 use crate::proto;
 #[cfg(all(
@@ -101,6 +107,9 @@ enum KeyPairInner {
     /// An ECDSA keypair.
     #[cfg(feature = "ecdsa")]
     Ecdsa(ecdsa::Keypair),
+    /// An ML-DSA keypair.
+    #[cfg(feature = "mldsa")]
+    Mldsa(mldsa::Keypair),
 }
 
 impl Keypair {
@@ -126,6 +135,19 @@ impl Keypair {
         Keypair {
             keypair: KeyPairInner::Ecdsa(ecdsa::Keypair::generate()),
         }
+    }
+
+    /// Generate a new ML-DSA keypair. **Experimental**, see [`mldsa`].
+    #[cfg(all(feature = "mldsa", feature = "rand"))]
+    pub fn generate_mldsa(parameter_set: mldsa::ParameterSet) -> Keypair {
+        Keypair {
+            keypair: KeyPairInner::Mldsa(mldsa::Keypair::generate(parameter_set)),
+        }
+    }
+
+    #[cfg(feature = "mldsa")]
+    pub fn try_into_mldsa(self) -> Result<mldsa::Keypair, OtherVariantError> {
+        self.try_into()
     }
 
     #[cfg(feature = "ed25519")]
@@ -204,6 +226,8 @@ impl Keypair {
             KeyPairInner::Secp256k1(ref pair) => Ok(pair.secret().sign(msg)),
             #[cfg(feature = "ecdsa")]
             KeyPairInner::Ecdsa(ref pair) => Ok(pair.secret().sign(msg)),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(ref pair) => pair.sign(msg),
         }
     }
 
@@ -229,6 +253,10 @@ impl Keypair {
             KeyPairInner::Ecdsa(ref pair) => PublicKey {
                 publickey: PublicKeyInner::Ecdsa(pair.public().clone()),
             },
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(ref pair) => PublicKey {
+                publickey: PublicKeyInner::Mldsa(pair.public().clone()),
+            },
         }
     }
 
@@ -241,7 +269,8 @@ impl Keypair {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         ))]
         {
             #[allow(unused)]
@@ -266,6 +295,11 @@ impl Keypair {
                     r#type: proto::KeyType::Ecdsa as i32,
                     data: data.secret().encode_der(),
                 },
+                #[cfg(feature = "mldsa")]
+                KeyPairInner::Mldsa(ref data) => proto::PrivateKey {
+                    r#type: proto::KeyType::Pkcs8 as i32,
+                    data: data.secret().encode_pkcs8_der(),
+                },
             };
 
             #[allow(unused)]
@@ -276,7 +310,8 @@ impl Keypair {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         )))]
         unreachable!()
     }
@@ -288,7 +323,8 @@ impl Keypair {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         ))]
         {
             let mut private_key = proto::PrivateKey::decode(bytes)
@@ -341,6 +377,18 @@ impl Keypair {
 
                     Err(DecodingError::missing_feature("ecdsa"))
                 }
+                // ML-DSA is the only algorithm read from a PKCS#8 container.
+                proto::KeyType::Pkcs8 => {
+                    #[cfg(feature = "mldsa")]
+                    return mldsa::SecretKey::try_decode_pkcs8_der(&mut private_key.data).map(
+                        |key| Keypair {
+                            keypair: KeyPairInner::Mldsa(key.into()),
+                        },
+                    );
+
+                    Err(DecodingError::missing_feature("mldsa"))
+                }
+                proto::KeyType::Pkix => Err(DecodingError::unknown_key_type(private_key.r#type)),
             }
         }
 
@@ -348,7 +396,8 @@ impl Keypair {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         )))]
         unreachable!()
     }
@@ -367,6 +416,8 @@ impl Keypair {
             KeyPairInner::Secp256k1(_) => KeyType::Secp256k1,
             #[cfg(feature = "ecdsa")]
             KeyPairInner::Ecdsa(_) => KeyType::Ecdsa,
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(_) => KeyType::MlDsa,
         }
     }
 
@@ -391,7 +442,8 @@ impl Keypair {
         feature = "ecdsa",
         feature = "secp256k1",
         feature = "ed25519",
-        feature = "rsa"
+        feature = "rsa",
+        feature = "mldsa"
     ))]
     pub fn derive_secret(&self, domain: &[u8]) -> Option<[u8; 32]> {
         let mut okm = [0u8; 32];
@@ -407,7 +459,8 @@ impl Keypair {
         feature = "ecdsa",
         feature = "secp256k1",
         feature = "ed25519",
-        feature = "rsa"
+        feature = "rsa",
+        feature = "mldsa"
     )))]
     pub fn derive_secret(&self, _: &[u8]) -> Option<[u8; 32]> {
         None
@@ -437,6 +490,8 @@ impl Keypair {
                     .try_into()
                     .expect("Ecdsa's private key should be 32 bytes"),
             ),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(ref inner) => Some(inner.secret().to_seed()),
         }
     }
 }
@@ -496,6 +551,8 @@ impl TryInto<ed25519::Keypair> for Keypair {
             KeyPairInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
             #[cfg(feature = "ecdsa")]
             KeyPairInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -516,6 +573,8 @@ impl TryInto<ecdsa::Keypair> for Keypair {
             KeyPairInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
             #[cfg(feature = "secp256k1")]
             KeyPairInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -536,6 +595,8 @@ impl TryInto<secp256k1::Keypair> for Keypair {
             KeyPairInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
             #[cfg(feature = "ecdsa")]
             KeyPairInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -552,6 +613,39 @@ impl TryInto<rsa::Keypair> for Keypair {
             KeyPairInner::Rsa(inner) => Ok(inner),
             #[cfg(feature = "ed25519")]
             KeyPairInner::Ed25519(_) => Err(OtherVariantError::new(crate::KeyType::Ed25519)),
+            #[cfg(feature = "secp256k1")]
+            KeyPairInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
+            #[cfg(feature = "ecdsa")]
+            KeyPairInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            KeyPairInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
+        }
+    }
+}
+
+#[cfg(feature = "mldsa")]
+impl From<mldsa::Keypair> for Keypair {
+    fn from(kp: mldsa::Keypair) -> Self {
+        Keypair {
+            keypair: KeyPairInner::Mldsa(kp),
+        }
+    }
+}
+
+#[cfg(feature = "mldsa")]
+impl TryInto<mldsa::Keypair> for Keypair {
+    type Error = OtherVariantError;
+
+    fn try_into(self) -> Result<mldsa::Keypair, Self::Error> {
+        match self.keypair {
+            KeyPairInner::Mldsa(inner) => Ok(inner),
+            #[cfg(feature = "ed25519")]
+            KeyPairInner::Ed25519(_) => Err(OtherVariantError::new(crate::KeyType::Ed25519)),
+            #[cfg(all(
+                feature = "rsa",
+                any(not(target_arch = "wasm32"), target_os = "unknown")
+            ))]
+            KeyPairInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
             #[cfg(feature = "secp256k1")]
             KeyPairInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
             #[cfg(feature = "ecdsa")]
@@ -577,6 +671,9 @@ pub(crate) enum PublicKeyInner {
     /// A public ECDSA key.
     #[cfg(feature = "ecdsa")]
     Ecdsa(ecdsa::PublicKey),
+    /// A public ML-DSA key.
+    #[cfg(feature = "mldsa")]
+    Mldsa(mldsa::PublicKey),
 }
 
 /// The public key of a node's identity keypair.
@@ -605,7 +702,14 @@ impl PublicKey {
             PublicKeyInner::Secp256k1(ref pk) => pk.verify(msg, sig),
             #[cfg(feature = "ecdsa")]
             PublicKeyInner::Ecdsa(ref pk) => pk.verify(msg, sig),
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(ref pk) => pk.verify(msg, sig),
         }
+    }
+
+    #[cfg(feature = "mldsa")]
+    pub fn try_into_mldsa(self) -> Result<mldsa::PublicKey, OtherVariantError> {
+        self.try_into()
     }
 
     #[cfg(feature = "ed25519")]
@@ -638,7 +742,8 @@ impl PublicKey {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         ))]
         {
             let public_key = proto::PublicKey::from(self);
@@ -650,7 +755,8 @@ impl PublicKey {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         )))]
         unreachable!()
     }
@@ -663,7 +769,8 @@ impl PublicKey {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         ))]
         {
             let pubkey = proto::PublicKey::decode(bytes)
@@ -676,7 +783,8 @@ impl PublicKey {
             feature = "ecdsa",
             feature = "secp256k1",
             feature = "ed25519",
-            feature = "rsa"
+            feature = "rsa",
+            feature = "mldsa"
         )))]
         unreachable!()
     }
@@ -701,6 +809,8 @@ impl PublicKey {
             PublicKeyInner::Secp256k1(_) => KeyType::Secp256k1,
             #[cfg(feature = "ecdsa")]
             PublicKeyInner::Ecdsa(_) => KeyType::Ecdsa,
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(_) => KeyType::MlDsa,
         }
     }
 }
@@ -709,7 +819,8 @@ impl PublicKey {
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 impl TryFrom<proto::PublicKey> for PublicKey {
     type Error = DecodingError;
@@ -772,6 +883,22 @@ impl TryFrom<proto::PublicKey> for PublicKey {
                 tracing::debug!("support for ECDSA was disabled at compile-time");
                 Err(DecodingError::missing_feature("ecdsa"))
             }
+            // ML-DSA is the only algorithm read from a PKIX container.
+            #[cfg(feature = "mldsa")]
+            proto::KeyType::Pkix => Ok(mldsa::PublicKey::try_decode_der(&pubkey.data).map(
+                |kp| PublicKey {
+                    publickey: PublicKeyInner::Mldsa(kp),
+                },
+            )?),
+            #[cfg(not(feature = "mldsa"))]
+            proto::KeyType::Pkix => {
+                tracing::debug!("support for ML-DSA was disabled at compile-time");
+                Err(DecodingError::missing_feature("mldsa"))
+            }
+            proto::KeyType::Pkcs8 => {
+                tracing::debug!("PKCS8 is a private key type");
+                Err(DecodingError::unknown_key_type(pubkey.r#type))
+            }
         }
     }
 }
@@ -792,6 +919,8 @@ impl TryInto<ed25519::PublicKey> for PublicKey {
             PublicKeyInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
             #[cfg(feature = "ecdsa")]
             PublicKeyInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -812,6 +941,8 @@ impl TryInto<ecdsa::PublicKey> for PublicKey {
             PublicKeyInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
             #[cfg(feature = "secp256k1")]
             PublicKeyInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -832,6 +963,8 @@ impl TryInto<secp256k1::PublicKey> for PublicKey {
             PublicKeyInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
             #[cfg(feature = "ecdsa")]
             PublicKeyInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
         }
     }
 }
@@ -852,6 +985,39 @@ impl TryInto<rsa::PublicKey> for PublicKey {
             PublicKeyInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
             #[cfg(feature = "ecdsa")]
             PublicKeyInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+            #[cfg(feature = "mldsa")]
+            PublicKeyInner::Mldsa(_) => Err(OtherVariantError::new(crate::KeyType::MlDsa)),
+        }
+    }
+}
+
+#[cfg(feature = "mldsa")]
+impl TryInto<mldsa::PublicKey> for PublicKey {
+    type Error = OtherVariantError;
+
+    fn try_into(self) -> Result<mldsa::PublicKey, Self::Error> {
+        match self.publickey {
+            PublicKeyInner::Mldsa(inner) => Ok(inner),
+            #[cfg(feature = "ed25519")]
+            PublicKeyInner::Ed25519(_) => Err(OtherVariantError::new(crate::KeyType::Ed25519)),
+            #[cfg(all(
+                feature = "rsa",
+                any(not(target_arch = "wasm32"), target_os = "unknown")
+            ))]
+            PublicKeyInner::Rsa(_) => Err(OtherVariantError::new(crate::KeyType::RSA)),
+            #[cfg(feature = "secp256k1")]
+            PublicKeyInner::Secp256k1(_) => Err(OtherVariantError::new(crate::KeyType::Secp256k1)),
+            #[cfg(feature = "ecdsa")]
+            PublicKeyInner::Ecdsa(_) => Err(OtherVariantError::new(crate::KeyType::Ecdsa)),
+        }
+    }
+}
+
+#[cfg(feature = "mldsa")]
+impl From<mldsa::PublicKey> for PublicKey {
+    fn from(key: mldsa::PublicKey) -> Self {
+        PublicKey {
+            publickey: PublicKeyInner::Mldsa(key),
         }
     }
 }
@@ -980,6 +1146,118 @@ mod tests {
             .unwrap();
 
         assert_eq!(priv_key.public(), pub_key);
+    }
+
+    #[cfg(feature = "mldsa")]
+    fn mldsa_vector_keypair(parameter_set: crate::mldsa::ParameterSet) -> Keypair {
+        // The seed `00 01 .. 1f`, as used for the Go vectors.
+        let seed: [u8; 32] = core::array::from_fn(|i| u8::try_from(i).unwrap());
+        let secret = crate::mldsa::SecretKey::try_from_seed(parameter_set, seed).unwrap();
+
+        crate::mldsa::Keypair::from(secret).into()
+    }
+
+    #[test]
+    #[cfg(all(feature = "mldsa", feature = "peerid"))]
+    fn mldsa_peer_ids_match_go() {
+        use crate::mldsa::ParameterSet;
+
+        // Peer IDs computed with the Go 1.27.3 standard library for the same seed:
+        // the SHA-256 multihash of the `PublicKey` protobuf with `Type = PKIX`.
+        let vectors = [
+            (
+                ParameterSet::MlDsa44,
+                1339,
+                hex_literal::hex!(
+                    "1220bae485f03d3c63cf83801083fc64e104d732d60e2d08cd6bcb37c48f08c51047"
+                ),
+            ),
+            (
+                ParameterSet::MlDsa65,
+                1979,
+                hex_literal::hex!(
+                    "12208c162b337393f7396e0e4a3147737dc11473067f0a78f1b478e784649ed62191"
+                ),
+            ),
+            (
+                ParameterSet::MlDsa87,
+                2619,
+                hex_literal::hex!(
+                    "12200f3b88dfef0921590d40e16fd81c81d35c7cbf9afeca0f3e4e5ce5f6a3e286b0"
+                ),
+            ),
+        ];
+
+        for (parameter_set, protobuf_len, multihash) in vectors {
+            let keypair = mldsa_vector_keypair(parameter_set);
+
+            let protobuf = keypair.public().encode_protobuf();
+
+            assert_eq!(protobuf.len(), protobuf_len);
+            assert_eq!(protobuf[..3], [0x08, 0x40, 0x12]);
+            assert_eq!(keypair.public().to_peer_id().to_bytes(), multihash);
+            roundtrip_protobuf_encoding(&keypair, &keypair.public(), KeyType::MlDsa);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn mldsa_private_key_protobuf_is_seed_only_pkcs8() {
+        let keypair = mldsa_vector_keypair(crate::mldsa::ParameterSet::MlDsa65);
+
+        let protobuf = keypair.to_protobuf_encoding().unwrap();
+
+        assert_eq!(
+            protobuf,
+            hex_literal::hex!(
+                "084112363034020100300b060960864801650304031204228020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+            )
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn mldsa_keypair_signs_and_converts() {
+        let keypair = mldsa_vector_keypair(crate::mldsa::ParameterSet::MlDsa65);
+
+        let signature = keypair.sign(b"libp2p").unwrap();
+
+        assert_eq!(signature.len(), 3309);
+        assert!(keypair.public().verify(b"libp2p", &signature));
+        assert_eq!(keypair.key_type(), KeyType::MlDsa);
+        assert_eq!(keypair.public().key_type(), KeyType::MlDsa);
+        assert!(keypair.derive_secret(b"domain").is_some());
+        assert!(keypair.public().try_into_mldsa().is_ok());
+        assert!(keypair.try_into_mldsa().is_ok());
+    }
+
+    #[test]
+    #[cfg(feature = "mldsa")]
+    fn pkix_and_pkcs8_are_not_interchangeable() {
+        let keypair = mldsa_vector_keypair(crate::mldsa::ParameterSet::MlDsa65);
+        let public = keypair.public().encode_protobuf();
+        let private = keypair.to_protobuf_encoding().unwrap();
+
+        // A public key labelled PKCS8 and a private key labelled PKIX.
+        let mut mislabelled_public = public.clone();
+        mislabelled_public[1] = 0x41;
+        let mut mislabelled_private = private.clone();
+        mislabelled_private[1] = 0x40;
+
+        assert!(PublicKey::try_decode_protobuf(&mislabelled_public).is_err());
+        assert!(Keypair::from_protobuf_encoding(&mislabelled_private).is_err());
+        assert!(Keypair::from_protobuf_encoding(&public).is_err());
+        assert!(PublicKey::try_decode_protobuf(&private).is_err());
+    }
+
+    #[test]
+    #[cfg(all(feature = "mldsa", feature = "ed25519"))]
+    fn mldsa_keys_do_not_convert_to_other_types() {
+        let keypair = mldsa_vector_keypair(crate::mldsa::ParameterSet::MlDsa44);
+
+        assert!(keypair.public().try_into_ed25519().is_err());
+        assert!(keypair.try_into_ed25519().is_err());
+        assert!(Keypair::generate_ed25519().try_into_mldsa().is_err());
     }
 
     #[test]

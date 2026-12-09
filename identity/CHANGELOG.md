@@ -1,3 +1,10 @@
+## 0.3.2
+
+- Add experimental ML-DSA (FIPS 204) keys behind the `mldsa` feature, for ML-DSA-44, ML-DSA-65 and ML-DSA-87.
+  Public keys are encoded as DER `SubjectPublicKeyInfo` and secret keys as seed-only PKCS#8, as in RFC 9881, using the `PKIX` and `PKCS8` key types proposed in [libp2p/specs#711](https://github.com/libp2p/specs/pull/711).
+  That proposal is not merged, so the encoding may change.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 ## 0.3.1
 
 - Enable rsa for wasm32-unknown-unknown targets.

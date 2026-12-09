@@ -1,5 +1,8 @@
 ## 0.58.0
 
+- Add `mldsa` feature, enabling the experimental ML-DSA keys of `libp2p-identity`.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
