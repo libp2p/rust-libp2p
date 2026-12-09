@@ -78,11 +78,14 @@ impl Config {
     /// Creates a new configuration object with default values.
     pub fn new(keypair: &libp2p_identity::Keypair) -> Self {
         let client_tls_config = Arc::new(
-            QuicClientConfig::try_from(libp2p_tls::make_client_config(keypair, None).unwrap())
-                .unwrap(),
+            QuicClientConfig::try_from(
+                libp2p_tls::make_client_config(keypair, None, false).unwrap(),
+            )
+            .unwrap(),
         );
         let server_tls_config = Arc::new(
-            QuicServerConfig::try_from(libp2p_tls::make_server_config(keypair).unwrap()).unwrap(),
+            QuicServerConfig::try_from(libp2p_tls::make_server_config(keypair, false).unwrap())
+                .unwrap(),
         );
         Self {
             client_tls_config,
@@ -99,6 +102,28 @@ impl Config {
             keypair: keypair.clone(),
             mtu_discovery_config: Some(Default::default()),
         }
+    }
+
+    /// Offer and accept only the X25519MLKEM768 key exchange group, for both
+    /// dialing and listening.
+    ///
+    /// With `true`, connections succeed only with peers that support
+    /// X25519MLKEM768. With `false` (the default), X25519MLKEM768 is
+    /// preferred but classical groups remain available.
+    pub fn require_post_quantum(mut self, require_post_quantum: bool) -> Self {
+        self.client_tls_config = Arc::new(
+            QuicClientConfig::try_from(
+                libp2p_tls::make_client_config(&self.keypair, None, require_post_quantum).unwrap(),
+            )
+            .unwrap(),
+        );
+        self.server_tls_config = Arc::new(
+            QuicServerConfig::try_from(
+                libp2p_tls::make_server_config(&self.keypair, require_post_quantum).unwrap(),
+            )
+            .unwrap(),
+        );
+        self
     }
 
     /// Set the upper bound to the max UDP payload size that MTU discovery will search for.
