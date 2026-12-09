@@ -1,5 +1,10 @@
 ## 0.8.0
 
+- Add a `require_post_quantum` parameter to `make_client_config` and `make_server_config`, and a
+  `Config::require_post_quantum` method, to only offer and accept the X25519MLKEM768 key exchange
+  group.
+  See [PR 6847](https://github.com/libp2p/rust-libp2p/pull/6847).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
