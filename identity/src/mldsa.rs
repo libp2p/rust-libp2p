@@ -669,6 +669,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_hash_ml_dsa_object_identifiers() {
+        // HashML-DSA has object identifiers of its own, 2.16.840.1.101.3.4.3.32
+        // to .34, where pure ML-DSA has .17 to .19. A container that carries
+        // one is well formed but is not a key of this profile.
+        const HASH_ML_DSA_OFFSET: u8 = 0x20 - 0x11;
+
+        for (parameter_set, pkcs8) in GO_PKCS8 {
+            let mut spki = vector_key(parameter_set).public().encode_der();
+            spki[16] += HASH_ML_DSA_OFFSET;
+            let mut pkcs8 = pkcs8;
+            pkcs8[17] += HASH_ML_DSA_OFFSET;
+
+            assert!((0x20..=0x22).contains(&spki[16]));
+            assert!((0x20..=0x22).contains(&pkcs8[17]));
+            assert!(PublicKey::try_decode_der(&spki).is_err());
+            assert!(SecretKey::try_decode_pkcs8_der(&mut pkcs8).is_err());
+        }
+    }
+
+    #[test]
     fn public_keys_compare_and_hash_by_parameter_set_and_bytes() {
         use std::collections::HashSet;
 
