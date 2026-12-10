@@ -2,7 +2,7 @@ use libp2p_identity::{Keypair, PeerId, SigningError};
 use prost::Message;
 use web_time::SystemTime;
 
-use crate::{proto, signed_envelope, signed_envelope::SignedEnvelope, DecodeError, Multiaddr};
+use crate::{DecodeError, Multiaddr, proto, signed_envelope, signed_envelope::SignedEnvelope};
 
 // Legacy constants for backward compatibility with existing Rust libp2p deployments.
 const LEGACY_PAYLOAD_TYPE: &str = "/libp2p/routing-state-record";
