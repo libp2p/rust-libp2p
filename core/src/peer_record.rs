@@ -2,7 +2,7 @@ use libp2p_identity::{Keypair, PeerId, SigningError};
 use prost::Message;
 use web_time::SystemTime;
 
-use crate::{DecodeError, Multiaddr, proto, signed_envelope, signed_envelope::SignedEnvelope};
+use crate::{proto, signed_envelope, signed_envelope::SignedEnvelope, DecodeError, Multiaddr};
 
 // Legacy constants for backward compatibility with existing Rust libp2p deployments.
 const LEGACY_PAYLOAD_TYPE: &str = "/libp2p/routing-state-record";
@@ -90,11 +90,10 @@ impl PeerRecord {
         }
 
         let seq = record.seq;
-        // Skip empty and undecodable addresses rather than reject the record,
-        // as go-libp2p does. The signature covers the whole payload, so every
-        // address kept is still one the peer signed, and an address using a
-        // protocol this version does not know does not discard the rest.
-        // Older go-libp2p versions put empty addresses in peer records.
+        // Skip empty and undecodable addresses rather than reject the record.
+        // The signature covers the whole payload, so every address kept is
+        // still one the peer signed, and an address using a protocol this
+        // version does not know does not discard the rest.
         let addresses = record
             .addresses
             .into_iter()

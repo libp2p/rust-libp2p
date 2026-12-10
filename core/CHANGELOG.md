@@ -13,7 +13,7 @@
   matching go-libp2p.
   An address using a multiaddr protocol this version does not know no longer discards the peer's other signed addresses.
   `FromEnvelopeError::InvalidMultiaddr` is deprecated, as it is no longer returned.
-  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6859](https://github.com/libp2p/rust-libp2p/pull/6859).
 
 ## 0.44.0
 
