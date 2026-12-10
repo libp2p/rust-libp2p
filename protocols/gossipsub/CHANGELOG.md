@@ -1,3 +1,9 @@
+## 0.49.6
+- Fix unbounded growth of global backoff storage from PRUNE control messages naming topics
+  the node has not joined.
+  See [GHSA-vrx6-jcp8-vm7m](https://github.com/libp2p/rust-libp2p-ghsa-vrx6-jcp8-vm7m/).
+  Backported from `libp2p-gossipsub v0.50.1`.
+
 ## 0.49.5
 - Default `TopicSubscriptionFilter` to `MaxCountSubscriptionFilter<AllowAllSubscriptionFilter>`
   with caps of 2000 for `max_subscribed_topics` and `max_subscriptions_per_request`,
