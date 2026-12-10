@@ -91,7 +91,7 @@ libp2p-kad = { version = "0.50.0", path = "protocols/kad" }
 libp2p-mdns = { version = "0.50.0", path = "protocols/mdns" }
 libp2p-memory-connection-limits = { version = "0.7.0", path = "misc/memory-connection-limits" }
 libp2p-metrics = { version = "0.19.0", path = "misc/metrics" }
-libp2p-mplex = { version = "0.44.0", path = "muxers/mplex" }
+libp2p-mplex = { version = "0.45.0", path = "muxers/mplex" }
 libp2p-noise = { version = "0.48.0", path = "transports/noise" }
 libp2p-peer-store = { version = "0.2.0", path = "misc/peer-store" }
 libp2p-ping = { version = "0.49.0", path = "protocols/ping" }
@@ -167,6 +167,10 @@ web-time = "1.1"
 # we import via `rust-multiaddr`.
 # This is expected to stay here until we move `libp2p-identity` to a separate repository which makes the dependency relationship more obvious.
 libp2p-identity = { path = "identity" }
+
+# Stream resets with an error code are not part of a `yamux` release yet.
+# TODO: Remove this and depend on `yamux` 0.15 in `libp2p-yamux` once it is published.
+yamux = { git = "https://github.com/libp2p/rust-yamux", rev = "057584bf6d5a538331ac53824e2ed94060b4c3b4" }
 
 [workspace.lints]
 rust.unreachable_pub = "warn"

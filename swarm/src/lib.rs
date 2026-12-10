@@ -119,6 +119,7 @@ pub use handler::{
     ConnectionHandler, ConnectionHandlerEvent, ConnectionHandlerSelect, OneShotHandler,
     OneShotHandlerConfig, StreamUpgradeError, SubstreamProtocol,
 };
+pub use libp2p_core::muxing::{StreamErrorCode, StreamReset};
 use libp2p_core::{
     Multiaddr, Transport,
     connection::ConnectedPoint,

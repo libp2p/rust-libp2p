@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "libp2p-mplex"
-version = "0.44.0"
+version = "0.45.0"
 dependencies = [
  "asynchronous-codec",
  "bytes",
@@ -7655,9 +7655,8 @@ checksum = "aee1b19627c7c60102ab80d3a9cbe18de90bfe03bfa6c3715447681f0e8c8af6"
 
 [[package]]
 name = "yamux"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "767113d8f66a81e461362462aa71d8d0108cbf3430d4442fb88a04e31be81165"
+version = "0.14.1"
+source = "git+https://github.com/libp2p/rust-yamux?rev=057584bf6d5a538331ac53824e2ed94060b4c3b4#057584bf6d5a538331ac53824e2ed94060b4c3b4"
 dependencies = [
  "futures",
  "log",

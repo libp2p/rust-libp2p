@@ -6,7 +6,10 @@ use std::{
 };
 
 use futures::{AsyncRead, AsyncWrite};
-use libp2p_core::{Negotiated, muxing::SubstreamBox};
+use libp2p_core::{
+    Negotiated,
+    muxing::{ResetStream, StreamErrorCode, SubstreamBox},
+};
 
 /// Counter for the number of active streams on a connection.
 #[derive(Debug, Clone)]
@@ -50,6 +53,23 @@ impl Stream {
     /// These protocols should opt-out of the keep alive algorithm using this method.
     pub fn ignore_for_keep_alive(&mut self) {
         self.counter.take();
+    }
+
+    /// Abruptly terminates the stream in both directions, telling the remote why.
+    ///
+    /// Use this instead of dropping the stream to abort it for a specific reason, e.g. because
+    /// the remote violated the protocol or a limit was exceeded. On the remote, reads and writes
+    /// fail with an error from which the `code` can be extracted via
+    /// [`StreamReset::from_error`](crate::StreamReset::from_error).
+    ///
+    /// Data that was written but not yet received by the remote may be discarded. To end a
+    /// stream gracefully, close it via [`AsyncWriteExt::close`](futures::AsyncWriteExt::close).
+    ///
+    /// The `code` is delivered on a best-effort basis: only QUIC and Yamux transmit it. The
+    /// remote observes a reset without an error code or, for WebTransport, an orderly close of
+    /// the stream otherwise.
+    pub fn reset(mut self, code: StreamErrorCode) {
+        Pin::new(&mut self.stream).reset(code);
     }
 }
 

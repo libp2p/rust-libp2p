@@ -99,6 +99,11 @@ impl<R> LengthDelimited<R> {
         self.inner
     }
 
+    /// Returns a pinned mutable reference to the underlying I/O stream.
+    pub(crate) fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R> {
+        self.project().inner
+    }
+
     /// Converts the [`LengthDelimited`] into a [`LengthDelimitedReader`], dropping the
     /// uvi-framed `Sink` in favour of direct `AsyncWrite` access to the underlying
     /// I/O stream.
@@ -317,6 +322,11 @@ impl<R> LengthDelimitedReader<R> {
     /// the [`Sink`] has been completely flushed via [`Sink::poll_flush`].
     pub(crate) fn into_inner(self) -> R {
         self.inner.into_inner()
+    }
+
+    /// Returns a pinned mutable reference to the underlying I/O stream.
+    pub(crate) fn get_pin_mut(self: Pin<&mut Self>) -> Pin<&mut R> {
+        self.project().inner.get_pin_mut()
     }
 }
 

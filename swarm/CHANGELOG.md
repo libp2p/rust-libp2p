@@ -1,5 +1,9 @@
 ## 0.49.0
 
+- Add `Stream::reset` to abort a stream with a `StreamErrorCode` that tells the remote why.
+  The remote can extract the error code from the resulting I/O error via `StreamReset::from_error`.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Return `true` from `PeerAddresses::on_swarm_event` on a transport dial failure only if a cached
   address was removed.
 

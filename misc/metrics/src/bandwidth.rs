@@ -13,7 +13,7 @@ use futures::{
 };
 use libp2p_core::{
     Multiaddr,
-    muxing::{StreamMuxer, StreamMuxerEvent},
+    muxing::{ResetStream, StreamErrorCode, StreamMuxer, StreamMuxerEvent},
     transport::{DialOpts, ListenerId, TransportError, TransportEvent},
 };
 use libp2p_identity::PeerId;
@@ -232,6 +232,12 @@ pub struct InstrumentedStream<SMInner> {
     #[pin]
     inner: SMInner,
     metrics: ConnectionMetrics,
+}
+
+impl<SMInner: ResetStream> ResetStream for InstrumentedStream<SMInner> {
+    fn reset(self: Pin<&mut Self>, code: StreamErrorCode) {
+        self.project().inner.reset(code)
+    }
 }
 
 impl<SMInner: AsyncRead> AsyncRead for InstrumentedStream<SMInner> {

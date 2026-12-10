@@ -1,3 +1,9 @@
+## 0.45.0
+
+- Implement `ResetStream` for `Substream`.
+  Error codes are not transmitted, as Mplex has no means to do so.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 ## 0.44.0
 
 - Raise MSRV to 1.88.0.

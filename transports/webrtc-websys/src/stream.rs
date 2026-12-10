@@ -5,6 +5,7 @@ use std::{
 };
 
 use futures::{AsyncRead, AsyncWrite};
+use libp2p_core::muxing::{ResetStream, StreamErrorCode};
 use send_wrapper::SendWrapper;
 use web_sys::RtcDataChannel;
 
@@ -33,6 +34,13 @@ impl Stream {
             },
             SendWrapper::new(drop_listener),
         )
+    }
+}
+
+impl ResetStream for Stream {
+    fn reset(self: Pin<&mut Self>, _: StreamErrorCode) {
+        // The WebRTC message framing has no means to transmit an error code yet.
+        // Dropping the stream sends a message with the `RESET` flag.
     }
 }
 

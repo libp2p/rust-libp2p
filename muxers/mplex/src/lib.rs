@@ -38,7 +38,7 @@ use codec::LocalStreamId;
 pub use config::{Config, MaxBufferBehaviour};
 use futures::{prelude::*, ready};
 use libp2p_core::{
-    muxing::{StreamMuxer, StreamMuxerEvent},
+    muxing::{ResetStream, StreamErrorCode, StreamMuxer, StreamMuxerEvent},
     upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo},
 };
 use parking_lot::Mutex;
@@ -189,6 +189,16 @@ where
         ready!(io.poll_flush_stream(cx, this.id))?;
 
         Poll::Ready(Ok(()))
+    }
+}
+
+impl<C> ResetStream for Substream<C>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+{
+    fn reset(self: Pin<&mut Self>, _: StreamErrorCode) {
+        // Mplex has no means to transmit an error code.
+        // Dropping the substream sends a `Reset` frame in case it is still open.
     }
 }
 

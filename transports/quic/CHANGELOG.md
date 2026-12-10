@@ -1,5 +1,9 @@
 ## 0.15.0
 
+- Send and receive error codes on stream resets.
+  A reset is signalled to the remote via `RESET_STREAM` and `STOP_SENDING`.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Defer `Incoming::accept()` to the connection pool's per-connection task so the
   inbound handshake's first step no longer runs on the swarm task.
   See [PR 6759](https://github.com/libp2p/rust-libp2p/pull/6759).

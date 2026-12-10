@@ -195,6 +195,22 @@ impl<TInner> Negotiated<TInner> {
     pub fn complete(self) -> NegotiatedComplete<TInner> {
         NegotiatedComplete { inner: Some(self) }
     }
+
+    /// Returns a pinned mutable reference to the underlying I/O stream.
+    ///
+    /// The reference bypasses the protocol negotiation. Reading from or writing to it while the
+    /// negotiation is still pending corrupts the stream, so it must only be used for operations
+    /// outside of the regular data flow, for example to reset the stream.
+    ///
+    /// Returns `None` if the negotiation failed, in which case the underlying I/O stream has
+    /// already been dropped.
+    pub fn get_pin_mut(self: Pin<&mut Self>) -> Option<Pin<&mut TInner>> {
+        match self.project().state.project() {
+            StateProj::Completed { io } => Some(io),
+            StateProj::Expecting { io, .. } => Some(io.get_pin_mut()),
+            StateProj::Invalid => None,
+        }
+    }
 }
 
 /// The states of a `Negotiated` I/O stream.
