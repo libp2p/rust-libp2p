@@ -7,6 +7,14 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- `PeerRecord` now drops empty addresses when creating a record.
+  Other implementations decode an empty address as `/` and reject it.
+- `PeerRecord` now skips addresses that are empty or cannot be decoded instead of rejecting the whole record,
+  matching go-libp2p.
+  An address using a multiaddr protocol this version does not know no longer discards the peer's other signed addresses.
+  `FromEnvelopeError::InvalidMultiaddr` is deprecated, as it is no longer returned.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 ## 0.44.0
 
 - Raise MSRV to 1.88.0.
