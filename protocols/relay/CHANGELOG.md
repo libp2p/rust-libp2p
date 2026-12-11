@@ -1,5 +1,10 @@
 ## 0.23.0
 
+- Allow reservation renewals when the relay is already at `max_reservations`, instead of
+  counting the renewed reservation against itself and rejecting it with
+  `RESOURCE_LIMIT_EXCEEDED`.
+  See [PR 6849](https://github.com/libp2p/rust-libp2p/pull/6849).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
