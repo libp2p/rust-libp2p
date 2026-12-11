@@ -1,5 +1,11 @@
 ## 0.51.0
 
+- Send our subscriptions to a peer on every newly established connection to it, not only the
+  first, and again when one of several connections to it closes. A peer that closed every
+  connection on its side while we still held one forgot our subscriptions and never learned them
+  again on its redial.
+  See [PR 6853](https://github.com/libp2p/rust-libp2p/pull/6853).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
