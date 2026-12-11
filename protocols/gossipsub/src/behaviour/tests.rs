@@ -1456,6 +1456,26 @@ fn test_handle_prune_peer_in_mesh() {
     );
 }
 
+/// A PRUNE for a topic we have not joined must not allocate backoff state.
+#[test]
+fn test_handle_prune_ignores_unknown_topic() {
+    let (mut gs, peers, _, _) = inject_nodes1()
+        .peer_no(1)
+        .topics(vec![String::from("topic1")])
+        .to_subscribe(true)
+        .create_network();
+
+    let unknown = Topic::new("unknown-topic").hash();
+    assert!(!gs.mesh.contains_key(&unknown));
+
+    gs.handle_prune(&peers[0], vec![(unknown.clone(), vec![], None)]);
+
+    assert!(
+        !gs.backoffs.is_backoff_with_slack(&unknown, &peers[0]),
+        "Expected no backoff to be recorded for a topic we have not joined"
+    );
+}
+
 fn count_control_msgs(
     receivers: HashMap<PeerId, Receiver>,
     mut filter: impl FnMut(&PeerId, &RpcOut) -> bool,
