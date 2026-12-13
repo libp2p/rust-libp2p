@@ -21,19 +21,15 @@ def fix_unreachable_pub_warning(warning):
         if "generated" in str(file_path):
             return
 
-        with file_path.open() as f:
+        with file_path.open(newline="") as f:
             lines = f.readlines()
 
-        pub_pattern = re.compile(r"(\s*)pub(\s)(.*)")
-        match = pub_pattern.match(lines[line - 1])
+        updated, count = re.subn(r"^([ \t]*)pub(?=[ \t])", r"\1pub(crate)", lines[line - 1])
+        if not count:
+            return
+        lines[line - 1] = updated
 
-        if match:
-            indentation = match.group(1)
-            space = match.group(2)
-            rest_of_line = match.group(3)
-            lines[line - 1] = f"{indentation}pub(crate){space}{rest_of_line}"
-
-        with file_path.open("w") as f:
+        with file_path.open("w", newline="") as f:
             f.writelines(lines)
     except Exception as e:
         print(f"Failed to apply suggestion in {file_path}: {e}")
