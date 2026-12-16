@@ -1,5 +1,6 @@
 ## 0.50.0
 
+- Round sub-second remaining record lifetimes up and saturate at `u32::MAX` when encoding wire TTLs so expiring records never encode as `0` ("does not expire") or wrap.
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
