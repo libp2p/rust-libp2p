@@ -1686,3 +1686,152 @@ fn get_closest_peers_should_return_up_to_k_peers() {
         }))
     }
 }
+
+#[test]
+fn put_record_to_evaluates_quorum_over_distinct_peers() {
+    use std::task::{Context, Poll, Waker};
+
+    fn new_connected_node(peers: &[PeerId]) -> Behaviour<MemoryStore> {
+        let local = PeerId::random();
+        let mut cfg = Config::new(PROTOCOL_NAME);
+        cfg.set_replication_interval(None)
+            .set_publication_interval(None)
+            .set_provider_publication_interval(None)
+            .set_periodic_bootstrap_interval(None)
+            .set_automatic_bootstrap_throttle(None);
+        let mut node = Behaviour::with_config(local, MemoryStore::new(local), cfg);
+        for (idx, &remote) in peers.iter().enumerate() {
+            let address: Multiaddr = format!("/memory/{}", 7000 + idx).parse().unwrap();
+            node.add_address(&remote, address.clone());
+            node.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+                peer_id: remote,
+                connection_id: ConnectionId::new_unchecked(idx + 1),
+                endpoint: &ConnectedPoint::Dialer {
+                    address,
+                    role_override: Endpoint::Dialer,
+                    port_use: PortUse::Reuse,
+                },
+                failed_addresses: &[],
+                other_established: 0,
+            }));
+        }
+        node
+    }
+
+    fn drain(node: &mut Behaviour<MemoryStore>) -> (Vec<Event>, Vec<(PeerId, HandlerIn)>) {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut events = Vec::new();
+        let mut requests = Vec::new();
+        for _ in 0..64 {
+            match NetworkBehaviour::poll(node, &mut cx) {
+                Poll::Ready(ToSwarm::GenerateEvent(event)) => events.push(event),
+                Poll::Ready(ToSwarm::NotifyHandler { peer_id, event, .. }) => {
+                    requests.push((peer_id, event))
+                }
+                Poll::Ready(_) => {}
+                Poll::Pending => return (events, requests),
+            }
+        }
+        panic!("behaviour did not reach idle");
+    }
+
+    fn run_put(
+        distinct_peers: &[PeerId],
+        targets: Vec<PeerId>,
+        quorum: Quorum,
+    ) -> (Vec<PeerId>, Result<PutRecordOk, PutRecordError>) {
+        let mut node = new_connected_node(distinct_peers);
+        let key = Key::new(&b"distinct-quorum");
+        let value = vec![1, 2, 3];
+        let qid = node.put_record_to(
+            Record::new(key.clone(), value.clone()),
+            targets.into_iter(),
+            quorum,
+        );
+        let (mut events, requests) = drain(&mut node);
+        let mut contacted = Vec::new();
+        for (peer, event) in requests {
+            let token = match event {
+                HandlerIn::PutRecord { query_id, .. } => query_id,
+                other => panic!("unexpected handler event: {other:?}"),
+            };
+            let idx = distinct_peers
+                .iter()
+                .position(|p| p == &peer)
+                .expect("contacted unknown peer");
+            contacted.push(peer);
+            NetworkBehaviour::on_connection_handler_event(
+                &mut node,
+                peer,
+                ConnectionId::new_unchecked(idx + 1),
+                HandlerEvent::PutRecordRes {
+                    key: key.clone(),
+                    value: value.clone(),
+                    query_id: token,
+                },
+            );
+        }
+        let (more_events, more_requests) = drain(&mut node);
+        assert!(
+            more_requests.is_empty(),
+            "unexpected follow-up requests: {more_requests:?}"
+        );
+        events.extend(more_events);
+        let outcome = events
+            .into_iter()
+            .find_map(|e| match e {
+                Event::OutboundQueryProgressed {
+                    id,
+                    result: QueryResult::PutRecord(res),
+                    step,
+                    ..
+                } if id == qid && step.last => Some(res),
+                _ => None,
+            })
+            .expect("put_record_to query should finish");
+        (contacted, outcome)
+    }
+
+    let p1 = PeerId::random();
+    let p2 = PeerId::random();
+
+    // Duplicate destination with Quorum::All must require 1 ack, not 2.
+    let (contacted, outcome) = run_put(&[p1], vec![p1, p1], Quorum::All);
+    assert_eq!(contacted, vec![p1]);
+    assert!(
+        outcome.is_ok(),
+        "expected Ok for [p1, p1] + Quorum::All, got {outcome:?}"
+    );
+
+    // Duplicate destinations with Quorum::Majority must evaluate over distinct peers (2/2 + 1 = 2, not 4/2 + 1 = 3).
+    let (contacted, outcome) = run_put(&[p1, p2], vec![p1, p1, p1, p2], Quorum::Majority);
+    assert_eq!(contacted, vec![p1, p2]);
+    assert!(
+        outcome.is_ok(),
+        "expected Ok for [p1, p1, p1, p2] + Quorum::Majority, got {outcome:?}"
+    );
+
+    // Duplicate destinations with Quorum::N(2) clamp to the 1 distinct destination.
+    let (contacted, outcome) = run_put(
+        &[p1],
+        vec![p1, p1],
+        Quorum::N(NonZeroUsize::new(2).unwrap()),
+    );
+    assert_eq!(contacted, vec![p1]);
+    assert!(
+        outcome.is_ok(),
+        "expected Ok for [p1, p1] + Quorum::N(2), got {outcome:?}"
+    );
+
+    // Empty destination list still fails immediately with quorum 1.
+    let (contacted, outcome) = run_put(&[], vec![], Quorum::All);
+    assert!(contacted.is_empty());
+    assert!(matches!(
+        outcome,
+        Err(PutRecordError::QuorumFailed {
+            ref success,
+            quorum,
+            ..
+        }) if success.is_empty() && quorum.get() == 1
+    ));
+}
