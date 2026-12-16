@@ -1,5 +1,6 @@
 ## 0.31.0
 
+- Remove refused connections from `connected` and fail any preloaded outbound requests on `DialFailure`/`ListenFailure`.
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
