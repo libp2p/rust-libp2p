@@ -1,5 +1,6 @@
 ## 0.8.0
 
+- Cap the events collected by `drive` at each swarm's requested count while continuing to poll both swarms.
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
