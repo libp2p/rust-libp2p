@@ -104,7 +104,8 @@ impl ClosestDisjointPeersIter {
     ///
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
-    /// calling this function has no effect and `false` is returned.
+    /// calling this function has no effect on that iterator. Returns `true` if any
+    /// iterator, not only the one that sent the request, was waiting for `peer`.
     pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool {
         let mut updated = false;
 
@@ -150,7 +151,8 @@ impl ClosestDisjointPeersIter {
     ///
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
-    /// calling this function has no effect and `false` is returned.
+    /// calling this function has no effect on that iterator. Returns `true` if any
+    /// iterator, not only the one that sent the request, was waiting for `peer`.
     pub(crate) fn on_success<I>(&mut self, peer: &PeerId, closer_peers: I) -> bool
     where
         I: IntoIterator<Item = PeerId>,

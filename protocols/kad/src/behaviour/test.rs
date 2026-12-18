@@ -1687,10 +1687,9 @@ fn get_closest_peers_should_return_up_to_k_peers() {
     }
 }
 
-/// An answer that arrives after its path has finished, in the disjoint-path iterator, driven
-/// through the behaviour. Each test asserts the correct behaviour, so it fails on master and
-/// passes with the fix.
-mod repro_disjoint_paths {
+/// Answers that arrive after the path that sent the request has finished, with disjoint query
+/// paths, driven through the behaviour.
+mod disjoint_paths_late_answer {
     use super::*;
 
     /// `n` random peers, nearest to `target` first.
@@ -1791,11 +1790,9 @@ mod repro_disjoint_paths {
     /// only), P6 names P4 (to path 1 only). Path 0 sends to P1, P2 and P3 and finishes once P1 and
     /// P2 have answered, with its request to P3 still out. P3's answer then reaches no path and is
     /// recorded nowhere. P4 names P3 to path 1, which reaches P3. All six requests have been
-    /// answered, so the lookup must end, and P3, which answered, must be in its result. On master
-    /// path 1 waits for P3's answer again, and the lookup ends only when path 1's per-peer timeout
-    /// (10 s) expires, without P3; the test then takes 10 s.
+    /// answered, so the lookup must end, and P3, which answered, must be in its result.
     #[test]
-    fn repro_lookup_ends_when_every_request_is_answered() {
+    fn lookup_ends_when_every_request_is_answered() {
         let target = PeerId::random();
         let p = peers_by_distance(&target, 6);
         let (p1, p2, p3, p4, p5, p6) = (p[0], p[1], p[2], p[3], p[4], p[5]);
@@ -1820,24 +1817,10 @@ mod repro_disjoint_paths {
             assert_eq!(sent, expected);
             ended = end;
         }
-        let names = |found: &[PeerId]| -> Vec<String> {
-            let index = |x: &PeerId| p.iter().position(|y| y == x).unwrap() + 1;
-            found.iter().map(|x| format!("P{}", index(x))).collect()
-        };
-
-        let result = ended.map(|(_, found)| names(&found));
-        println!("observed: 6 FIND_NODE requests, all 6 answered; lookup ended with {result:?}");
-        if result.is_none() {
-            std::thread::sleep(Duration::from_secs(10));
-            let found = drain(&mut node, id).1.expect("the lookup ended").1;
-            println!(
-                "observed: 10 s later the lookup ends with {:?}",
-                names(&found)
-            );
-        }
+        let result = ended.map(|(_, found)| found);
         let result = result.expect("every request is answered, so the lookup has ended");
         assert!(
-            result.contains(&"P3".to_string()),
+            result.contains(&p3),
             "P3 answered and is among the closest peers"
         );
     }
@@ -1846,10 +1829,9 @@ mod repro_disjoint_paths {
     /// B. Path 0 sends to A, path 1 to B, and each path also waits for the other's peer. A names C
     /// to path 0, which sends to C. Path 1 finishes, since A, the closest peer it knows, has
     /// answered. B's answer is then taken by path 0, so the lookup must count 3 successes for its
-    /// 3 answered requests. On master the callback reports B's answer as not taken, and the lookup
-    /// counts 2.
+    /// 3 answered requests.
     #[test]
-    fn repro_answer_taken_by_another_path_is_counted() {
+    fn answer_taken_by_another_path_is_counted() {
         let target = PeerId::random();
         let p = peers_by_distance(&target, 3);
         let (c, a, b) = (p[0], p[1], p[2]);
@@ -1864,12 +1846,6 @@ mod repro_disjoint_paths {
         reply(&mut node, id, c, &[]);
         let stats = drain(&mut node, id).1.expect("the lookup ended").0;
 
-        println!(
-            "observed: requests {}, answered 3, successes counted {}, failures {}",
-            stats.num_requests(),
-            stats.num_successes(),
-            stats.num_failures()
-        );
         assert_eq!(
             (
                 stats.num_requests(),
