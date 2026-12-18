@@ -30,7 +30,10 @@ use thiserror::Error;
 
 use crate::proto;
 
-const MAX_MESSAGE_SIZE_BYTES: usize = 4096;
+/// An identify message carries the public key, and again inside the signed peer
+/// record, next to one signature. With an ML-DSA-87 identity that is about
+/// 10 KiB before listen addresses and protocols, so 4 KiB is not enough.
+const MAX_MESSAGE_SIZE_BYTES: usize = 16 * 1024;
 
 pub const PROTOCOL_NAME: StreamProtocol = StreamProtocol::new("/ipfs/id/1.0.0");
 
@@ -325,6 +328,40 @@ mod tests {
         let info = PushInfo::try_from(payload).expect("not to fail");
 
         assert_eq!(info.listen_addrs, vec![valid_multiaddr])
+    }
+
+    #[test]
+    fn identify_with_mldsa_identity_and_signed_peer_record_roundtrips() {
+        use identity::mldsa::ParameterSet;
+
+        // The message carries the public key twice (once inside the signed peer
+        // record) and one signature: about 7.4 KiB for ML-DSA-65 and 10 KiB for
+        // ML-DSA-87.
+        for parameter_set in [ParameterSet::MlDsa65, ParameterSet::MlDsa87] {
+            let keypair = identity::Keypair::generate_mldsa(parameter_set);
+            let listen_addr: Multiaddr = "/ip4/203.0.113.7/tcp/4001".parse().unwrap();
+            let record = PeerRecord::new(&keypair, vec![listen_addr.clone()]).unwrap();
+            let info = Info {
+                public_key: keypair.public(),
+                protocol_version: "/ipfs/id/1.0.0".into(),
+                agent_version: "rust-libp2p/test".into(),
+                listen_addrs: vec![listen_addr.clone()],
+                protocols: vec![PROTOCOL_NAME, PUSH_PROTOCOL_NAME],
+                observed_addr: listen_addr,
+                signed_peer_record: Some(record.into_signed_envelope()),
+            };
+
+            let received = futures::executor::block_on(async {
+                let mut wire = futures::io::Cursor::new(Vec::new());
+                send_identify(&mut wire, info).await.unwrap();
+                recv_identify(futures::io::Cursor::new(wire.into_inner()))
+                    .await
+                    .unwrap()
+            });
+
+            assert_eq!(received.public_key, keypair.public());
+            assert!(received.signed_peer_record.is_some());
+        }
     }
 
     #[test]

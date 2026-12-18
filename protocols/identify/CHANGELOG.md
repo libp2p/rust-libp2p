@@ -1,5 +1,8 @@
 ## 0.49.0
 
+- Raise the maximum size of an identify message from 4 KiB to 16 KiB, so that messages with an ML-DSA public key and a signed peer record can be sent and received.
+  See [PR 6855](https://github.com/libp2p/rust-libp2p/pull/6855).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
