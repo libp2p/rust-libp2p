@@ -115,15 +115,18 @@ impl ClosestDisjointPeersIter {
         {
             updated = self.iters[*initiated_by].on_failure(peer);
 
-            if updated {
+            // Record the outcome even if the iterator that sent the request has
+            // finished and takes nothing: an iterator that yields the peer later
+            // must not wait for a request that is no longer out.
+            if let ResponseState::Waiting = response {
                 *response = ResponseState::Failed;
             }
 
             for (i, iter) in &mut self.iters.iter_mut().enumerate() {
                 if IteratorIndex(i) != *initiated_by {
                     // This iterator never triggered an actual request to the
-                    // given peer - thus ignore the returned boolean.
-                    iter.on_failure(peer);
+                    // given peer, but it may be waiting for the outcome.
+                    updated |= iter.on_failure(peer);
                 }
             }
         }
@@ -163,11 +166,11 @@ impl ClosestDisjointPeersIter {
             // the peer.
             updated = self.iters[*initiated_by].on_success(peer, closer_peers);
 
-            if updated {
-                // Mark the response as succeeded for future iterators yielding
-                // this peer. There is no need to keep the `closer_peers`
-                // around, given that they are only passed to the first
-                // iterator.
+            // Mark the response as succeeded for future iterators yielding
+            // this peer, even if the first iterator has finished and takes
+            // nothing. There is no need to keep the `closer_peers` around,
+            // given that they are only passed to the first iterator.
+            if let ResponseState::Waiting = response {
                 *response = ResponseState::Succeeded;
             }
 
@@ -178,8 +181,8 @@ impl ClosestDisjointPeersIter {
                     // uphold the S/Kademlia disjoint paths guarantee.
                     //
                     // This iterator never triggered an actual request to the
-                    // given peer - thus ignore the returned boolean.
-                    iter.on_success(peer, std::iter::empty());
+                    // given peer, but it may be waiting for the outcome.
+                    updated |= iter.on_success(peer, std::iter::empty());
                 }
             }
         }
