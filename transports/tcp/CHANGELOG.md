@@ -1,7 +1,7 @@
 ## 0.46.0
 
 - Keep a shared listen address eligible for port reuse until the last listener bound to it is closed.
-  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6888](https://github.com/libp2p/rust-libp2p/pull/6888).
 
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
