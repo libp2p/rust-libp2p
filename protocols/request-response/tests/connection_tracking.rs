@@ -18,18 +18,21 @@
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
-//! Regression test for the `on_connection_closed` connection-tracking panic
-//! (`assertion left == right failed, left: false, right: true`).
+//! Tests for how `Behaviour` tracks connections.
 //!
-//! `Behaviour` records a connection in its `connected` map inside
-//! `handle_established_*_connection` (handler-creation time) but ignores
-//! `FromSwarm::ConnectionEstablished`. In a *composed* behaviour the swarm calls every sibling's
-//! `handle_established_*` in sequence; if a later sibling returns `ConnectionDenied`, this
-//! behaviour has already recorded the connection, yet it never enters the swarm's connection pool
-//! -- so it is never counted in `remaining_established` and never produces its own
-//! `ConnectionClosed`. It lingers as a phantom entry. When the last *real* connection to the peer
-//! closes with `remaining_established == 0`, the phantom is still tracked, which used to trip a
-//! `debug_assert_eq!(connections.is_empty(), remaining_established == 0)` and panic the node.
+//! `Behaviour` records a connection in its `connected` map on `FromSwarm::ConnectionEstablished`,
+//! the first point at which the swarm has committed to it, and drops it on
+//! `FromSwarm::ConnectionClosed`.
+//!
+//! It used to record the connection earlier, in `handle_established_*_connection`. In a
+//! *composed* behaviour the swarm calls every sibling's `handle_established_*` in sequence, and a
+//! later sibling returning `ConnectionDenied` left a phantom entry that no `ConnectionClosed` ever
+//! removed. When the last real connection to the peer closed with `remaining_established == 0`,
+//! the phantom tripped `debug_assert_eq!(connections.is_empty(), remaining_established == 0)`.
+//!
+//! Requests queued for a peer while it is not connected are sent to the new connection's handler
+//! via `ToSwarm::NotifyHandler` on a later `poll`, so the tests also cover a connection that
+//! closes before they are sent.
 
 use std::{
     io,
@@ -171,4 +174,75 @@ fn denied_connection_is_not_routable() {
         }
         _ => panic!("expected the behaviour to dial the peer for the queued request"),
     }
+}
+
+/// Queued requests are now flushed to the handler through `ToSwarm::NotifyHandler` on a later
+/// `poll`, rather than preloaded into the handler. If the connection closes before `poll` drains
+/// those events (e.g. the swarm moved on to the pool because the handler channel was full), each
+/// queued request must still fail exactly once with `OutboundFailure::ConnectionClosed`. The
+/// stale `NotifyHandler` for the closed connection is dropped by the swarm.
+#[test]
+fn connection_closed_before_queued_requests_are_flushed() {
+    let mut behaviour = behaviour();
+    let peer = PeerId::random();
+    let endpoint = dialer_endpoint();
+    let connection_id = ConnectionId::new_unchecked(1);
+
+    let waker = futures::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+
+    // Not connected: the request is queued and the peer is dialed.
+    let request_id = behaviour.send_request(&peer, ());
+    assert!(matches!(
+        behaviour.poll(&mut cx),
+        Poll::Ready(ToSwarm::Dial { .. })
+    ));
+
+    // The connection is established and closes again before the behaviour is polled, so the
+    // queued request has not reached the handler yet.
+    behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+        peer_id: peer,
+        connection_id,
+        endpoint: &endpoint,
+        failed_addresses: &[],
+        other_established: 0,
+    }));
+    behaviour.on_swarm_event(FromSwarm::ConnectionClosed(ConnectionClosed {
+        peer_id: peer,
+        connection_id,
+        endpoint: &endpoint,
+        cause: None,
+        remaining_established: 0,
+    }));
+
+    // The flush that was queued on `ConnectionEstablished` is still emitted, addressed to the now
+    // closed connection; the swarm drops it.
+    match behaviour.poll(&mut cx) {
+        Poll::Ready(ToSwarm::NotifyHandler {
+            peer_id,
+            handler: libp2p_swarm::NotifyHandler::One(id),
+            ..
+        }) => {
+            assert_eq!(peer_id, peer);
+            assert_eq!(id, connection_id);
+        }
+        _ => panic!("expected the queued request to be flushed to the connection"),
+    }
+
+    // The request is reported as failed, exactly once.
+    match behaviour.poll(&mut cx) {
+        Poll::Ready(ToSwarm::GenerateEvent(request_response::Event::OutboundFailure {
+            peer: failed_peer,
+            connection_id: failed_connection,
+            request_id: failed_request,
+            error: request_response::OutboundFailure::ConnectionClosed,
+        })) => {
+            assert_eq!(failed_peer, peer);
+            assert_eq!(failed_connection, connection_id);
+            assert_eq!(failed_request, request_id);
+        }
+        _ => panic!("expected OutboundFailure::ConnectionClosed for the queued request"),
+    }
+
+    assert!(behaviour.poll(&mut cx).is_pending());
 }
