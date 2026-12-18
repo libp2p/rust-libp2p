@@ -1,5 +1,10 @@
 ## 0.51.0
 
+- Add the `topic_msg_recv_duplicate_counts` and `topic_msg_recv_duplicate_bytes` metrics, which
+  record the duplicate messages received on each topic. Their `origin` label tells whether the
+  node published the message itself (`Published`) or first received it from a peer (`Received`).
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
