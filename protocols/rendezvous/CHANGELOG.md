@@ -15,6 +15,9 @@
 - Cap TTL from discovery responses.
   See [PR #6619](https://github.com/libp2p/rust-libp2p/pull/6619)
 
+- Stop a client from expiring a re-discovered registration with the TTL of an earlier discovery.
+  See [PR 6839](https://github.com/libp2p/rust-libp2p/pull/6839).
+
 
 <!-- Update to libp2p-swarm v0.49.0 -->
 

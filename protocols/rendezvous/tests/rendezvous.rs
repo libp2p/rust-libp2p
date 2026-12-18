@@ -416,6 +416,76 @@ async fn registration_on_clients_expire() {
     assert!(matches!(error, DialError::NoAddresses));
 }
 
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn rediscovered_registration_does_not_expire_with_previous_ttl() {
+    let namespace = rendezvous::Namespace::from_static("some-namespace");
+    let ([mut alice, mut bob], robert) =
+        new_server_with_connected_clients(rendezvous::server::Config::default().with_min_ttl(1))
+            .await;
+
+    let alice_peer_id = *alice.local_peer_id();
+    let roberts_peer_id = *robert.local_peer_id();
+    tokio::spawn(robert.loop_on_next());
+
+    // Bob first discovers a short-lived registration of Alice.
+    alice
+        .behaviour_mut()
+        .register(namespace.clone(), roberts_peer_id, Some(1))
+        .unwrap();
+    match alice.next_behaviour_event().await {
+        rendezvous::client::Event::Registered { .. } => {}
+        event => panic!("Unexpected event: {event:?}"),
+    }
+    bob.behaviour_mut()
+        .discover(Some(namespace.clone()), None, None, roberts_peer_id);
+    match bob.next_behaviour_event().await {
+        rendezvous::client::Event::Discovered { registrations, .. } => {
+            assert_eq!(registrations.len(), 1);
+            assert_eq!(registrations[0].ttl, 1);
+        }
+        event => panic!("Unexpected event: {event:?}"),
+    }
+
+    // Alice renews with a longer TTL and Bob discovers the renewed registration.
+    alice
+        .behaviour_mut()
+        .register(namespace.clone(), roberts_peer_id, Some(60))
+        .unwrap();
+    match alice.next_behaviour_event().await {
+        rendezvous::client::Event::Registered { .. } => {}
+        event => panic!("Unexpected event: {event:?}"),
+    }
+    bob.behaviour_mut()
+        .discover(Some(namespace), None, None, roberts_peer_id);
+    loop {
+        match bob.next_swarm_event().await {
+            SwarmEvent::Behaviour(rendezvous::client::Event::Discovered {
+                registrations, ..
+            }) => {
+                assert_eq!(registrations.len(), 1);
+                assert_eq!(registrations[0].ttl, 60);
+                break;
+            }
+            SwarmEvent::NewExternalAddrOfPeer { .. } => {}
+            event => panic!("Unexpected event: {event:?}"),
+        }
+    }
+
+    // The first registration's TTL elapses, but the renewed one is still valid.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    if let Ok(event) =
+        tokio::time::timeout(Duration::from_millis(500), bob.select_next_some()).await
+    {
+        panic!("Unexpected event: {event:?}");
+    }
+    assert!(
+        bob.dial(alice_peer_id).is_ok(),
+        "addresses of the renewed registration should still be known"
+    );
+}
+
 async fn new_server_with_connected_clients<const N: usize>(
     config: rendezvous::server::Config,
 ) -> (
