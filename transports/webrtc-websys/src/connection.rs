@@ -1,8 +1,10 @@
 //! A libp2p connection backed by an [RtcPeerConnection](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection).
 
 use std::{
+    cell::Cell,
     panic::AssertUnwindSafe,
     pin::Pin,
+    rc::Rc,
     task::{Context, Poll, Waker, ready},
 };
 
@@ -39,8 +41,12 @@ pub struct Connection {
     /// A list of futures, which, once completed, signal that a [`Stream`] has been dropped.
     drop_listeners: FuturesUnordered<DropListener>,
     no_drop_listeners_waker: Option<Waker>,
+    /// A wrapped waker that we trigger when the browser gives up on a connection without notifying
+    /// us.
+    interrupted_waker: SendWrapper<Rc<InterruptedWaker>>,
 
     _ondatachannel_closure: SendWrapper<Closure<dyn FnMut(RtcDataChannelEvent)>>,
+    _onconnectionstatechange_closure: SendWrapper<Closure<dyn FnMut()>>,
 }
 
 impl Connection {
@@ -53,6 +59,10 @@ impl Connection {
         // be `UnwindSafe`, which `mpsc::Sender` is not. The callback's only channel operation is
         // `try_send`, which finishes updating the channel before it wakes the receiver.
         let mut tx_ondatachannel = AssertUnwindSafe(tx_ondatachannel);
+        let interrupted_waker = Rc::new(InterruptedWaker {
+            interrupted: Cell::new(false),
+            waker: Cell::new(None),
+        });
 
         let ondatachannel_closure = Closure::new(move |ev: RtcDataChannelEvent| {
             tracing::trace!("New data channel");
@@ -68,9 +78,31 @@ impl Connection {
                 }
             }
         });
+        let onconnectionstatechange_closure = Closure::<dyn FnMut()>::new({
+            // `Rc<InterruptedWaker>` is not `UnwindSafe` because of its `Cell`s. The callback sets
+            // the flag and takes the waker out before waking it, so a panic cannot leave the
+            // `InterruptedWaker` in an inconsistent state.
+            let interrupted_waker = AssertUnwindSafe(Rc::clone(&interrupted_waker));
+            let connection = peer_connection.inner.clone();
+            move || {
+                use web_sys::RtcPeerConnectionState::{Closed, Failed};
+                let state = connection.connection_state();
+                tracing::debug!(?state, "Peer connection state changed");
+                if matches!(state, Failed | Closed) {
+                    interrupted_waker.interrupted.set(true);
+                    if let Some(waker) = interrupted_waker.waker.take() {
+                        waker.wake();
+                    }
+                }
+            }
+        });
+
         peer_connection
             .inner
             .set_ondatachannel(Some(ondatachannel_closure.as_ref().unchecked_ref()));
+        peer_connection.inner.set_onconnectionstatechange(Some(
+            onconnectionstatechange_closure.as_ref().unchecked_ref(),
+        ));
 
         Self {
             inner: SendWrapper::new(peer_connection),
@@ -78,7 +110,9 @@ impl Connection {
             drop_listeners: FuturesUnordered::default(),
             no_drop_listeners_waker: None,
             inbound_data_channels: SendWrapper::new(rx_ondatachannel),
+            interrupted_waker: SendWrapper::new(interrupted_waker),
             _ondatachannel_closure: SendWrapper::new(ondatachannel_closure),
+            _onconnectionstatechange_closure: SendWrapper::new(onconnectionstatechange_closure),
         }
     }
 
@@ -163,12 +197,17 @@ impl StreamMuxer for Connection {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StreamMuxerEvent, Self::Error>> {
+        if self.interrupted_waker.interrupted.get() {
+            let msg = "the browser interrupted the peer connection".to_string();
+            return Poll::Ready(Err(Error::Connection(msg)));
+        }
+        self.interrupted_waker
+            .waker
+            .replace(Some(cx.waker().clone()));
         loop {
             match ready!(self.drop_listeners.poll_next_unpin(cx)) {
                 Some(Ok(())) => {}
-                Some(Err(e)) => {
-                    tracing::debug!("a DropListener failed: {e}")
-                }
+                Some(Err(error)) => tracing::debug!(%error, "a DropListener failed"),
                 None => {
                     self.no_drop_listeners_waker = Some(cx.waker().clone());
                     return Poll::Pending;
@@ -176,6 +215,12 @@ impl StreamMuxer for Connection {
             }
         }
     }
+}
+
+/// A wrapped waker + mutable boolean flag for indicating that a stream was interrupted.
+struct InterruptedWaker {
+    interrupted: Cell<bool>,
+    waker: Cell<Option<Waker>>,
 }
 
 pub(crate) struct RtcPeerConnection {
