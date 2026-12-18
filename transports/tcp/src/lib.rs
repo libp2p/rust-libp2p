@@ -31,7 +31,7 @@
 mod provider;
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
     pin::Pin,
@@ -72,31 +72,45 @@ type Port = u16;
 #[derive(Debug, Clone, Default)]
 struct PortReuse {
     /// The addresses and ports of the listening sockets
-    /// registered as eligible for port reuse when dialing
-    listen_addrs: Arc<RwLock<HashSet<(IpAddr, Port)>>>,
+    /// registered as eligible for port reuse when dialing,
+    /// each with the listeners that registered it.
+    ///
+    /// Several listeners can share one address and port, so an
+    /// entry is removed only when its last listener unregisters.
+    listen_addrs: Arc<RwLock<HashMap<(IpAddr, Port), HashSet<ListenerId>>>>,
 }
 
 impl PortReuse {
     /// Registers a socket address for port reuse.
     ///
     /// Has no effect if port reuse is disabled.
-    fn register(&mut self, ip: IpAddr, port: Port) {
+    fn register(&mut self, listener_id: ListenerId, ip: IpAddr, port: Port) {
         tracing::trace!(%ip, %port, "Registering for port reuse");
         self.listen_addrs
             .write()
             .expect("`register()` and `unregister()` never panic while holding the lock")
-            .insert((ip, port));
+            .entry((ip, port))
+            .or_default()
+            .insert(listener_id);
     }
 
     /// Unregisters a socket address for port reuse.
     ///
-    /// Has no effect if port reuse is disabled.
-    fn unregister(&mut self, ip: IpAddr, port: Port) {
+    /// The address stays registered while another listener
+    /// still holds it. Has no effect if `listener_id` did not
+    /// register the address or port reuse is disabled.
+    fn unregister(&mut self, listener_id: ListenerId, ip: IpAddr, port: Port) {
         tracing::trace!(%ip, %port, "Unregistering for port reuse");
-        self.listen_addrs
+        let mut listen_addrs = self
+            .listen_addrs
             .write()
-            .expect("`register()` and `unregister()` never panic while holding the lock")
-            .remove(&(ip, port));
+            .expect("`register()` and `unregister()` never panic while holding the lock");
+        if let Entry::Occupied(mut entry) = listen_addrs.entry((ip, port)) {
+            entry.get_mut().remove(&listener_id);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
     }
 
     /// Selects a listening socket address suitable for use
@@ -113,7 +127,7 @@ impl PortReuse {
             .listen_addrs
             .read()
             .expect("`local_dial_addr` never panic while holding the lock")
-            .iter()
+            .keys()
         {
             if ip.is_ipv4() == remote_ip.is_ipv4() && ip.is_loopback() == remote_ip.is_loopback() {
                 if remote_ip.is_ipv4() {
@@ -294,7 +308,8 @@ where
             );
         }
 
-        self.port_reuse.register(local_addr.ip(), local_addr.port());
+        self.port_reuse
+            .register(id, local_addr.ip(), local_addr.port());
         let listen_addr = ip_to_multiaddr(local_addr.ip(), local_addr.port());
         self.pending_events.push_back(TransportEvent::NewAddress {
             listener_id: id,
@@ -516,13 +531,18 @@ where
         match &self.if_watcher {
             Some(if_watcher) => {
                 for ip_net in T::addrs(if_watcher) {
-                    self.port_reuse
-                        .unregister(ip_net.addr(), self.listen_addr.port());
+                    self.port_reuse.unregister(
+                        self.listener_id,
+                        ip_net.addr(),
+                        self.listen_addr.port(),
+                    );
                 }
             }
-            None => self
-                .port_reuse
-                .unregister(self.listen_addr.ip(), self.listen_addr.port()),
+            None => self.port_reuse.unregister(
+                self.listener_id,
+                self.listen_addr.ip(),
+                self.listen_addr.port(),
+            ),
         }
     }
 
@@ -561,7 +581,8 @@ where
                     if self.listen_addr.is_ipv4() == ip.is_ipv4() {
                         let ma = ip_to_multiaddr(ip, my_listen_addr_port);
                         tracing::debug!(address=%ma, "New listen address");
-                        self.port_reuse.register(ip, my_listen_addr_port);
+                        self.port_reuse
+                            .register(self.listener_id, ip, my_listen_addr_port);
                         return Poll::Ready(TransportEvent::NewAddress {
                             listener_id: self.listener_id,
                             listen_addr: ma,
@@ -573,7 +594,8 @@ where
                     if self.listen_addr.is_ipv4() == ip.is_ipv4() {
                         let ma = ip_to_multiaddr(ip, my_listen_addr_port);
                         tracing::debug!(address=%ma, "Expired listen address");
-                        self.port_reuse.unregister(ip, my_listen_addr_port);
+                        self.port_reuse
+                            .unregister(self.listener_id, ip, my_listen_addr_port);
                         return Poll::Ready(TransportEvent::AddressExpired {
                             listener_id: self.listener_id,
                             listen_addr: ma,
@@ -1042,6 +1064,87 @@ mod tests {
         }
 
         test("/ip4/127.0.0.1/tcp/0".parse().unwrap());
+    }
+
+    #[test]
+    fn port_reuse_keeps_address_until_last_listener_unregisters() {
+        let mut port_reuse = PortReuse::default();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let first = ListenerId::next();
+        let second = ListenerId::next();
+        let expected = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 4001));
+
+        port_reuse.register(first, ip, 4001);
+        port_reuse.register(second, ip, 4001);
+
+        // A listener that never registered the address must not remove it.
+        port_reuse.unregister(ListenerId::next(), ip, 4001);
+        assert_eq!(port_reuse.local_dial_addr(&ip), expected);
+
+        port_reuse.unregister(first, ip, 4001);
+        assert_eq!(port_reuse.local_dial_addr(&ip), expected);
+
+        port_reuse.unregister(second, ip, 4001);
+        assert_eq!(port_reuse.local_dial_addr(&ip), None);
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn port_reuse_survives_closing_one_of_two_shared_listeners() {
+        async fn listen<T: Provider>(
+            tcp: &mut Transport<T>,
+            id: ListenerId,
+            addr: Multiaddr,
+        ) -> Multiaddr {
+            tcp.listen_on(id, addr).unwrap();
+            match poll_fn(|cx| Pin::new(&mut *tcp).poll(cx)).await {
+                TransportEvent::NewAddress { listen_addr, .. } => listen_addr,
+                e => panic!("Unexpected transport event: {e:?}"),
+            }
+        }
+
+        async fn close<T: Provider>(tcp: &mut Transport<T>, id: ListenerId) {
+            assert!(tcp.remove_listener(id));
+            match poll_fn(|cx| Pin::new(&mut *tcp).poll(cx)).await {
+                TransportEvent::ListenerClosed { listener_id, .. } => assert_eq!(listener_id, id),
+                e => panic!("Unexpected transport event: {e:?}"),
+            }
+            // Poll once more so the closed stream is dropped and unregisters itself.
+            poll_fn(|cx| {
+                assert!(Pin::new(&mut *tcp).poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+
+        async fn run<T: Provider>(addr: Multiaddr) {
+            let mut tcp = Transport::<T>::new(Config::new());
+            let first = ListenerId::next();
+            let second = ListenerId::next();
+            let addr = listen(&mut tcp, first, addr).await;
+            assert_eq!(listen(&mut tcp, second, addr.clone()).await, addr);
+
+            let SocketAddr::V4(listen_addr) = multiaddr_to_socketaddr(addr).unwrap() else {
+                panic!("IPv4 listen address expected");
+            };
+            let ip = IpAddr::V4(*listen_addr.ip());
+            let expected = Some(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                listen_addr.port(),
+            ));
+
+            close(&mut tcp, first).await;
+            assert_eq!(tcp.port_reuse.local_dial_addr(&ip), expected);
+
+            close(&mut tcp, second).await;
+            assert_eq!(tcp.port_reuse.local_dial_addr(&ip), None);
+        }
+
+        let rt = ::tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        rt.block_on(run::<tokio::Tcp>("/ip4/127.0.0.1/tcp/0".parse().unwrap()));
     }
 
     #[test]
