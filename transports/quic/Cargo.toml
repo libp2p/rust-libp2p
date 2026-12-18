@@ -12,8 +12,8 @@ license = "MIT"
 futures = { workspace = true }
 futures-timer = { workspace = true }
 if-watch = { workspace = true }
-libp2p-core = { workspace = true }
-libp2p-tls = { workspace = true }
+libp2p-core = "0.44.0"
+libp2p-tls = "0.7.0"
 libp2p-identity = { workspace = true }
 quinn = { version = "0.11", default-features = false, features = ["rustls-aws-lc-rs", "futures-io"] }
 quinn-proto = { version = "0.11", default-features = false, features = ["bloom", "log", "ring"] }
