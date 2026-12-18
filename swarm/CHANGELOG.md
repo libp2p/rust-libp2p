@@ -1,5 +1,8 @@
 ## 0.49.0
 
+- Keep an address in `ListenAddresses` until every listener that reported it has expired it.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Return `true` from `PeerAddresses::on_swarm_event` on a transport dial failure only if a cached
   address was removed.
 
