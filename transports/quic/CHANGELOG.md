@@ -1,3 +1,7 @@
+## 0.14.1
+
+- Add `Config::congestion_controller` to choose the congestion controller of the inner `quinn::TransportConfig`.
+
 ## 0.14.0
 
 - Prefer and advertise the X25519MLKEM768 key exchange group for QUIC.

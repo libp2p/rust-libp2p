@@ -71,6 +71,9 @@ pub struct Config {
 
     /// Parameters governing MTU discovery. See [`MtuDiscoveryConfig`] for details.
     mtu_discovery_config: Option<MtuDiscoveryConfig>,
+
+    /// Congestion controller of the inner [`quinn::TransportConfig`]; Quinn's default when unset.
+    congestion_controller: Option<Arc<dyn quinn::congestion::ControllerFactory + Send + Sync>>,
 }
 
 #[expect(deprecated)]
@@ -98,6 +101,7 @@ impl Config {
             max_stream_data: 10_000_000,
             keypair: keypair.clone(),
             mtu_discovery_config: Some(Default::default()),
+            congestion_controller: None,
         }
     }
 
@@ -112,6 +116,16 @@ impl Config {
     /// Disable MTU path discovery (it is enabled by default).
     pub fn disable_path_mtu_discovery(mut self) -> Self {
         self.mtu_discovery_config = None;
+        self
+    }
+
+    /// Set the congestion controller, e.g. [`quinn::congestion::BbrConfig`]
+    /// (default: Quinn's CUBIC).
+    pub fn congestion_controller(
+        mut self,
+        factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync>,
+    ) -> Self {
+        self.congestion_controller = Some(factory);
         self
     }
 }
@@ -139,6 +153,7 @@ impl From<Config> for QuinnConfig {
             handshake_timeout: _,
             keypair,
             mtu_discovery_config,
+            congestion_controller,
         } = config;
         let mut transport = quinn::TransportConfig::default();
         // Disable uni-directional streams.
@@ -152,6 +167,9 @@ impl From<Config> for QuinnConfig {
         transport.stream_receive_window(max_stream_data.into());
         transport.receive_window(max_connection_data.into());
         transport.mtu_discovery_config(mtu_discovery_config);
+        if let Some(factory) = congestion_controller {
+            transport.congestion_controller_factory(factory);
+        }
         let transport = Arc::new(transport);
 
         let mut server_config = quinn::ServerConfig::with_crypto(server_tls_config);
