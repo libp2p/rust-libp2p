@@ -239,8 +239,12 @@ impl PublicKey {
         }
 
         let key_len = bitstr_head[1].checked_sub(1)? as usize;
-        let key_buf = asn1_buf.get(4 + oids_len + 3..4 + oids_len + 3 + key_len)?;
-        Some(key_buf)
+        let key_start = 4 + oids_len + 3;
+        let key_end = key_start.checked_add(key_len)?;
+        if asn1_buf.len() != key_end || asn1_head[1] as usize != key_end - 2 {
+            return None;
+        }
+        Some(&asn1_buf[key_start..key_end])
     }
 }
 
@@ -286,5 +290,28 @@ mod tests {
 
         let invalid_msg = "h3ll0 w0rld".as_bytes();
         assert!(!pk.verify(invalid_msg, &sig));
+    }
+
+    #[test]
+    #[cfg(feature = "rand")]
+    fn try_decode_der_rejects_malformed_length_and_trailing_bytes() {
+        let kp = Keypair::generate();
+        let pk = kp.public();
+        let valid_der = pk.encode_der();
+        assert!(PublicKey::try_decode_der(&valid_der).is_ok());
+
+        let mut bad_len = valid_der.clone();
+        bad_len[1] = 0x00;
+        assert!(
+            PublicKey::try_decode_der(&bad_len).is_err(),
+            "expected Err for invalid outer SEQUENCE length byte"
+        );
+
+        let mut with_trailing = valid_der.clone();
+        with_trailing.push(0x00);
+        assert!(
+            PublicKey::try_decode_der(&with_trailing).is_err(),
+            "expected Err for trailing bytes after DER public key"
+        );
     }
 }
