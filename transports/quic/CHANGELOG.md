@@ -2,6 +2,7 @@
 
 - Disable Quinn's client-side address-validation token cache to prevent tokens received from one
   peer being sent to an unrelated peer.
+  See [PR 6899](https://github.com/libp2p/rust-libp2p/pull/6899)
 
 - Defer `Incoming::accept()` to the connection pool's per-connection task so the
   inbound handshake's first step no longer runs on the swarm task.
