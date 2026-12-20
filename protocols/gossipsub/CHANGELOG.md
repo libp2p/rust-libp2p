@@ -1,5 +1,9 @@
 ## 0.51.0
 
+- Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
+  as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
+  See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
