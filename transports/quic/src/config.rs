@@ -187,6 +187,7 @@ impl From<Config> for QuinnConfig {
         server_config.migration(false);
 
         let mut client_config = quinn::ClientConfig::new(client_tls_config);
+        client_config.token_store(Arc::new(quinn::NoneTokenStore));
         client_config.transport_config(transport);
 
         let mut endpoint_config = keypair
