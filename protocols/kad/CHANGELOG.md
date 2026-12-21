@@ -1,5 +1,6 @@
 ## 0.50.0
 
+- Deduplicate target peers in `Behaviour::put_record_to` before evaluating `Quorum` so repeated destinations are counted once instead of inflating the required acknowledgements.
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
