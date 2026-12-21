@@ -588,22 +588,33 @@ fn record_from_proto(record: proto::Record) -> Result<Record, io::Error> {
     })
 }
 
+/// Converts an optional record expiration timestamp into the wire `ttl` field (seconds remaining).
+///
+/// A value of `0` on the wire means "does not expire", so any expiring record (including already
+/// expired records and those with less than one second remaining) encodes as at least `1`.
+/// Remaining lifetimes larger than [`u32::MAX`] seconds saturate instead of wrapping.
+fn wire_ttl(expires: Option<Instant>, now: Instant) -> u32 {
+    let Some(t) = expires else {
+        return 0;
+    };
+    if t <= now {
+        return 1; // because 0 means "does not expire"
+    }
+    let left = t - now;
+    let secs = if left.subsec_nanos() > 0 {
+        left.as_secs().saturating_add(1)
+    } else {
+        left.as_secs()
+    };
+    u32::try_from(secs).unwrap_or(u32::MAX)
+}
+
 fn record_to_proto(record: Record) -> proto::Record {
     proto::Record {
         key: record.key.to_vec(),
         value: record.value,
         publisher: record.publisher.map(|id| id.to_bytes()).unwrap_or_default(),
-        ttl: record
-            .expires
-            .map(|t| {
-                let now = Instant::now();
-                if t > now {
-                    (t - now).as_secs() as u32
-                } else {
-                    1 // because 0 means "does not expire"
-                }
-            })
-            .unwrap_or(0),
+        ttl: wire_ttl(record.expires, Instant::now()),
         time_received: String::new(),
     }
 }
@@ -668,6 +679,98 @@ mod tests {
         let peer = KadPeer::try_from(payload).unwrap();
 
         assert_eq!(peer.multiaddrs, vec![valid_multiaddr])
+    }
+
+    #[test]
+    fn wire_ttl_rounding_and_saturation() {
+        let base = Instant::now();
+        let now = base + Duration::from_secs(10);
+
+        // No expiry encodes as 0 ("does not expire").
+        assert_eq!(wire_ttl(None, now), 0);
+
+        // Past or zero remaining lifetime must still encode as 1, never 0.
+        assert_eq!(wire_ttl(Some(base), now), 1);
+        assert_eq!(wire_ttl(Some(now), now), 1);
+
+        // Sub-second lifetimes round up to 1.
+        assert_eq!(wire_ttl(Some(now + Duration::from_nanos(1)), now), 1);
+        assert_eq!(wire_ttl(Some(now + Duration::from_millis(600)), now), 1);
+        assert_eq!(
+            wire_ttl(Some(now + Duration::from_nanos(999_999_999)), now),
+            1
+        );
+
+        // Exact integer seconds stay unchanged; any fractional nanosecond rounds up.
+        assert_eq!(wire_ttl(Some(now + Duration::from_secs(1)), now), 1);
+        assert_eq!(
+            wire_ttl(
+                Some(now + Duration::from_secs(1) + Duration::from_nanos(1)),
+                now
+            ),
+            2
+        );
+        assert_eq!(wire_ttl(Some(now + Duration::from_millis(1600)), now), 2);
+
+        // Large lifetimes saturate at `u32::MAX` rather than wrapping.
+        assert_eq!(
+            wire_ttl(
+                Some(now + Duration::from_secs(u32::MAX as u64 - 1) + Duration::from_nanos(1)),
+                now,
+            ),
+            u32::MAX
+        );
+        assert_eq!(
+            wire_ttl(Some(now + Duration::from_secs(u32::MAX as u64)), now),
+            u32::MAX
+        );
+        assert_eq!(
+            wire_ttl(
+                Some(now + Duration::from_secs(u32::MAX as u64) + Duration::from_nanos(1)),
+                now,
+            ),
+            u32::MAX
+        );
+        assert_eq!(
+            wire_ttl(Some(now + Duration::from_secs(u32::MAX as u64 + 8)), now),
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn record_to_proto_ttl_preserves_subsecond_and_saturates_long_lifetimes() {
+        let key = record::Key::from(vec![1, 2, 3]);
+        let make_record = |expires| Record {
+            key: key.clone(),
+            value: vec![4, 5],
+            publisher: None,
+            expires,
+        };
+
+        // `None` round-trips as `None` ("does not expire").
+        let unexpiring = record_to_proto(make_record(None));
+        assert_eq!(unexpiring.ttl, 0);
+        assert!(record_from_proto(unexpiring).unwrap().expires.is_none());
+
+        // Already-expired record must not encode as `0` ("does not expire").
+        let base = Instant::now();
+        if let Some(past) = base.checked_sub(Duration::from_secs(5)) {
+            assert_eq!(record_to_proto(make_record(Some(past))).ttl, 1);
+        }
+
+        // Sub-second remaining lifetime must round up to at least `1` second rather than `0`.
+        let subsecond = record_to_proto(make_record(Some(
+            Instant::now() + Duration::from_millis(600),
+        )));
+        assert_eq!(subsecond.ttl, 1);
+        let decoded_subsecond = record_from_proto(subsecond).unwrap();
+        assert!(decoded_subsecond.expires.is_some());
+
+        // Lifetime exceeding `u32::MAX` seconds must saturate rather than wrap.
+        let very_long = record_to_proto(make_record(Some(
+            Instant::now() + Duration::from_secs(u32::MAX as u64 + 8),
+        )));
+        assert_eq!(very_long.ttl, u32::MAX);
     }
 
     // // TODO: restore
