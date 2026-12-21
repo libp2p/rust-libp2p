@@ -1,5 +1,10 @@
 ## 0.51.0
 
+- Keep the heartbeat and the score decay running in an idle swarm. Each timer was reset without
+  being polled again, so nothing woke the behaviour for its next tick: the heartbeat ran once and
+  then waited, with the events it had queued, until something else polled the swarm.
+  See [PR 6900](https://github.com/libp2p/rust-libp2p/pull/6900).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).

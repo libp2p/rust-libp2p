@@ -182,3 +182,39 @@ fn test_get_random_peers() {
     });
     assert!(random_peers.len() == 10, "Expected 10 peers to be returned");
 }
+
+/// A node without any network activity: nothing wakes its swarm but its own timers.
+///
+/// The heartbeat keeps running. It used to run once and then wait for something else to poll the
+/// swarm, because the timer was reset without being polled again.
+#[tokio::test]
+async fn heartbeat_runs_in_an_idle_swarm() {
+    use std::time::Duration;
+
+    use futures::StreamExt;
+    use libp2p_swarm::Swarm;
+    use libp2p_swarm_test::SwarmExt as _;
+
+    const HEARTBEAT: Duration = Duration::from_millis(50);
+
+    let config = ConfigBuilder::default()
+        .heartbeat_initial_delay(HEARTBEAT)
+        .heartbeat_interval(HEARTBEAT)
+        .build()
+        .unwrap();
+    let mut swarm = Swarm::new_ephemeral_tokio(|key| {
+        let behaviour: Behaviour =
+            Behaviour::new(MessageAuthenticity::Signed(key), config).unwrap();
+        behaviour
+    });
+
+    let _ = tokio::time::timeout(20 * HEARTBEAT, async {
+        loop {
+            swarm.next().await;
+        }
+    })
+    .await;
+
+    let heartbeats = swarm.behaviour().heartbeat_ticks;
+    assert!(heartbeats >= 15, "{heartbeats} heartbeats in 20 intervals");
+}
