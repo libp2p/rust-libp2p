@@ -49,6 +49,7 @@ pub enum UpgradeError {
 
 #[derive(Clone)]
 pub struct Config {
+    identity: identity::Keypair,
     server: rustls::ServerConfig,
     client: rustls::ClientConfig,
 }
@@ -56,9 +57,26 @@ pub struct Config {
 impl Config {
     pub fn new(identity: &identity::Keypair) -> Result<Self, certificate::GenError> {
         Ok(Self {
-            server: crate::make_server_config(identity)?,
-            client: crate::make_client_config(identity, None)?,
+            identity: identity.clone(),
+            server: crate::make_server_config(identity, false)?,
+            client: crate::make_client_config(identity, None, false)?,
         })
+    }
+
+    /// Offer and accept only the X25519MLKEM768 key exchange group, for both
+    /// inbound and outbound connections.
+    ///
+    /// With `true`, connections succeed only with peers that support
+    /// X25519MLKEM768. With `false` (the default), X25519MLKEM768 is
+    /// preferred but classical groups remain available.
+    pub fn require_post_quantum(mut self, require_post_quantum: bool) -> Self {
+        // Certificate generation only fails if key generation or signing
+        // fails, which already succeeded in `Config::new`.
+        self.server = crate::make_server_config(&self.identity, require_post_quantum)
+            .expect("certificate generation succeeded before; qed");
+        self.client = crate::make_client_config(&self.identity, None, require_post_quantum)
+            .expect("certificate generation succeeded before; qed");
+        self
     }
 }
 

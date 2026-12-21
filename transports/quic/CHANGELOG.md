@@ -4,6 +4,13 @@
   A reset is signalled to the remote via `RESET_STREAM` and `STOP_SENDING`.
   See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
 
+- Disable Quinn's client-side address-validation token cache to prevent tokens received from one
+  peer being sent to an unrelated peer.
+  See [PR 6899](https://github.com/libp2p/rust-libp2p/pull/6899)
+  
+- Add `Config::require_post_quantum` to only offer and accept the X25519MLKEM768 key exchange group.
+  See [PR 6854](https://github.com/libp2p/rust-libp2p/pull/6854).
+
 - Defer `Incoming::accept()` to the connection pool's per-connection task so the
   inbound handshake's first step no longer runs on the swarm task.
   See [PR 6759](https://github.com/libp2p/rust-libp2p/pull/6759).
