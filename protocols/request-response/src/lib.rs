@@ -90,7 +90,7 @@ use libp2p_identity::PeerId;
 use libp2p_swarm::{
     ConnectionDenied, ConnectionHandler, ConnectionId, DialError, NetworkBehaviour, NotifyHandler,
     PeerAddresses, THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
-    behaviour::{AddressChange, ConnectionClosed, DialFailure, FromSwarm},
+    behaviour::{AddressChange, ConnectionClosed, DialFailure, FromSwarm, ListenFailure},
     dial_opts::DialOpts,
 };
 use smallvec::SmallVec;
@@ -655,6 +655,38 @@ where
         connection.remote_address = new_address;
     }
 
+    fn remove_connection(
+        &mut self,
+        peer_id: &PeerId,
+        connection_id: ConnectionId,
+    ) -> Option<Connection> {
+        let connections = self.connected.get_mut(peer_id)?;
+        let index = connections.iter().position(|c| c.id == connection_id)?;
+        let connection = connections.remove(index);
+        if connections.is_empty() {
+            self.connected.remove(peer_id);
+        }
+        Some(connection)
+    }
+
+    fn fail_outbound_requests(
+        &mut self,
+        peer: PeerId,
+        connection_id: ConnectionId,
+        request_ids: impl IntoIterator<Item = OutboundRequestId>,
+        make_error: fn() -> OutboundFailure,
+    ) {
+        for request_id in request_ids {
+            self.pending_events
+                .push_back(ToSwarm::GenerateEvent(Event::OutboundFailure {
+                    peer,
+                    connection_id,
+                    request_id,
+                    error: make_error(),
+                }));
+        }
+    }
+
     fn on_connection_closed(
         &mut self,
         ConnectionClosed {
@@ -664,21 +696,11 @@ where
             ..
         }: ConnectionClosed,
     ) {
-        let connections = self
-            .connected
-            .get_mut(&peer_id)
-            .expect("Expected some established connection to peer before closing.");
-
-        let connection = connections
-            .iter()
-            .position(|c| c.id == connection_id)
-            .map(|p: usize| connections.remove(p))
+        let connection = self
+            .remove_connection(&peer_id, connection_id)
             .expect("Expected connection to be established before closing.");
 
-        debug_assert_eq!(connections.is_empty(), remaining_established == 0);
-        if connections.is_empty() {
-            self.connected.remove(&peer_id);
-        }
+        debug_assert_eq!(!self.is_connected(&peer_id), remaining_established == 0);
 
         for request_id in connection.pending_inbound_responses {
             self.pending_events
@@ -690,15 +712,12 @@ where
                 }));
         }
 
-        for request_id in connection.pending_outbound_responses {
-            self.pending_events
-                .push_back(ToSwarm::GenerateEvent(Event::OutboundFailure {
-                    peer: peer_id,
-                    connection_id,
-                    request_id,
-                    error: OutboundFailure::ConnectionClosed,
-                }));
-        }
+        self.fail_outbound_requests(
+            peer_id,
+            connection_id,
+            connection.pending_outbound_responses,
+            || OutboundFailure::ConnectionClosed,
+        );
     }
 
     fn on_dial_failure(
@@ -714,6 +733,18 @@ where
             return;
         }
         if let Some(peer) = peer_id {
+            // If a later behaviour denied an already-established outbound connection,
+            // `preload_new_handler` already pushed it into `connected` and drained
+            // `pending_outbound_requests` into it; no `ConnectionClosed` will follow.
+            if let Some(connection) = self.remove_connection(&peer, connection_id) {
+                debug_assert!(connection.pending_inbound_responses.is_empty());
+                self.fail_outbound_requests(
+                    peer,
+                    connection_id,
+                    connection.pending_outbound_responses,
+                    || OutboundFailure::DialFailure,
+                );
+            }
             // If there are pending outgoing requests when a dial failure occurs,
             // it is implied that we are not connected to the peer, since pending
             // outgoing requests are drained when a connection is established and
@@ -721,16 +752,39 @@ where
             // Thus these requests must be considered failed, even if there is
             // another, concurrent dialing attempt ongoing.
             if let Some(pending) = self.pending_outbound_requests.remove(&peer) {
-                for request in pending {
-                    self.pending_events
-                        .push_back(ToSwarm::GenerateEvent(Event::OutboundFailure {
-                            peer,
-                            connection_id,
-                            request_id: request.request_id,
-                            error: OutboundFailure::DialFailure,
-                        }));
-                }
+                self.fail_outbound_requests(
+                    peer,
+                    connection_id,
+                    pending.into_iter().map(|r| r.request_id),
+                    || OutboundFailure::DialFailure,
+                );
             }
+        }
+    }
+
+    fn on_listen_failure(
+        &mut self,
+        ListenFailure {
+            peer_id,
+            connection_id,
+            ..
+        }: ListenFailure,
+    ) {
+        let Some(peer) = peer_id else {
+            return;
+        };
+        // If a later behaviour denied an already-established inbound connection,
+        // `preload_new_handler` already pushed it into `connected` (and may have
+        // drained `pending_outbound_requests` into it); no `ConnectionClosed`
+        // will follow.
+        if let Some(connection) = self.remove_connection(&peer, connection_id) {
+            debug_assert!(connection.pending_inbound_responses.is_empty());
+            self.fail_outbound_requests(
+                peer,
+                connection_id,
+                connection.pending_outbound_responses,
+                || OutboundFailure::ConnectionClosed,
+            );
         }
     }
 
@@ -842,6 +896,7 @@ where
             }
             FromSwarm::AddressChange(address_change) => self.on_address_change(address_change),
             FromSwarm::DialFailure(dial_failure) => self.on_dial_failure(dial_failure),
+            FromSwarm::ListenFailure(listen_failure) => self.on_listen_failure(listen_failure),
             _ => {}
         }
     }
@@ -1059,5 +1114,145 @@ impl Connection {
             pending_outbound_responses: Default::default(),
             pending_inbound_responses: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll};
+
+    use futures::task::noop_waker_ref;
+    use libp2p_swarm::{ListenError, StreamProtocol, dial_opts::PeerCondition};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct DummyCodec;
+
+    impl Codec for DummyCodec {
+        type Protocol = StreamProtocol;
+        type Request = ();
+        type Response = ();
+
+        async fn read_request<T>(&mut self, _: &Self::Protocol, _: &mut T) -> io::Result<()>
+        where
+            T: futures::AsyncRead + Unpin + Send,
+        {
+            Ok(())
+        }
+
+        async fn read_response<T>(&mut self, _: &Self::Protocol, _: &mut T) -> io::Result<()>
+        where
+            T: futures::AsyncRead + Unpin + Send,
+        {
+            Ok(())
+        }
+
+        async fn write_request<T>(
+            &mut self,
+            _: &Self::Protocol,
+            _: &mut T,
+            (): (),
+        ) -> io::Result<()>
+        where
+            T: futures::AsyncWrite + Unpin + Send,
+        {
+            Ok(())
+        }
+
+        async fn write_response<T>(
+            &mut self,
+            _: &Self::Protocol,
+            _: &mut T,
+            (): (),
+        ) -> io::Result<()>
+        where
+            T: futures::AsyncWrite + Unpin + Send,
+        {
+            Ok(())
+        }
+    }
+
+    fn dummy_behaviour() -> Behaviour<DummyCodec> {
+        Behaviour::new(
+            [(StreamProtocol::new("/test/1"), ProtocolSupport::Full)],
+            Config::default(),
+        )
+    }
+
+    #[test]
+    fn listen_failure_removes_refused_connection_and_fails_preloaded_requests() {
+        let mut behaviour = dummy_behaviour();
+        let peer = PeerId::random();
+        let conn_id = ConnectionId::new_unchecked(1);
+        let addr: Multiaddr = "/memory/1".parse().unwrap();
+
+        let req_id = behaviour.send_request(&peer, ());
+        assert!(behaviour.is_pending_outbound(&peer, &req_id));
+
+        let _ = behaviour
+            .handle_established_inbound_connection(conn_id, peer, &addr, &addr)
+            .unwrap();
+        assert!(behaviour.is_connected(&peer));
+
+        let err = ListenError::Denied {
+            cause: ConnectionDenied::new("denied"),
+        };
+        behaviour.on_swarm_event(FromSwarm::ListenFailure(ListenFailure {
+            local_addr: &addr,
+            send_back_addr: &addr,
+            error: &err,
+            connection_id: conn_id,
+            peer_id: Some(peer),
+        }));
+
+        assert!(!behaviour.is_connected(&peer));
+        assert!(!behaviour.is_pending_outbound(&peer, &req_id));
+
+        let mut cx = Context::from_waker(noop_waker_ref());
+        let mut saw_failure = false;
+        while let Poll::Ready(ev) = behaviour.poll(&mut cx) {
+            if let ToSwarm::GenerateEvent(Event::OutboundFailure {
+                peer: ev_peer,
+                connection_id: ev_conn,
+                request_id: ev_req,
+                error: OutboundFailure::ConnectionClosed,
+            }) = ev
+            {
+                assert_eq!(ev_peer, peer);
+                assert_eq!(ev_conn, conn_id);
+                assert_eq!(ev_req, req_id);
+                saw_failure = true;
+            }
+        }
+        assert!(saw_failure);
+    }
+
+    #[test]
+    fn dial_failure_with_peer_condition_false_keeps_existing_connection() {
+        let mut behaviour = dummy_behaviour();
+        let peer = PeerId::random();
+        let conn_id = ConnectionId::new_unchecked(1);
+        let addr: Multiaddr = "/memory/1".parse().unwrap();
+
+        let _ = behaviour
+            .handle_established_outbound_connection(
+                conn_id,
+                peer,
+                &addr,
+                Endpoint::Dialer,
+                PortUse::Reuse,
+            )
+            .unwrap();
+        assert!(behaviour.is_connected(&peer));
+
+        let err = DialError::DialPeerConditionFalse(PeerCondition::Disconnected);
+        behaviour.on_swarm_event(FromSwarm::DialFailure(DialFailure {
+            peer_id: Some(peer),
+            error: &err,
+            connection_id: conn_id,
+        }));
+
+        assert!(behaviour.is_connected(&peer));
     }
 }
