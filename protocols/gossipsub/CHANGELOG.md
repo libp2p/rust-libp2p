@@ -2,7 +2,7 @@
 
 - Do not record metrics for a topic longer than 256 bytes unless the node has subscribed to it or
   registered it with `Behaviour::register_topics_for_metrics`.
-  See [PR 6858](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6858](https://github.com/libp2p/rust-libp2p/pull/6858).
 
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
