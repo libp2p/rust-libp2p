@@ -1,5 +1,9 @@
 ## 0.51.0
 
+- Keep a peer counted toward the IP colocation score (P6) while it still has another connection
+  from the same IP, instead of dropping the IP whenever one of its connections from it closes.
+  See [PR 6767](https://github.com/libp2p/rust-libp2p/pull/6767).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).

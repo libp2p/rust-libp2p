@@ -37,7 +37,7 @@ use super::{
 };
 use crate::{
     IdentTopic as Topic,
-    behaviour::{ConnectionEstablished, PortUse},
+    behaviour::{ConnectionClosed, ConnectionEstablished, PortUse},
     config::{Config, ConfigBuilder},
     error::ValidationError,
     handler::HandlerEvent,
@@ -1885,6 +1885,106 @@ fn test_scoring_p6() {
         gs.as_peer_score_mut().score_report(&others[3]).score,
         4.0 * -2.0
     );
+}
+
+/// Opens an additional connection to an already connected peer.
+fn open_extra_connection<D, F>(
+    gs: &mut crate::Behaviour<D, F>,
+    peer: PeerId,
+    connection_id: ConnectionId,
+    address: Multiaddr,
+) where
+    D: DataTransform + Default + Clone + Send + 'static,
+    F: crate::TopicSubscriptionFilter + Clone + Default + Send + 'static,
+{
+    let peer_details = gs.connected_peers.get_mut(&peer).unwrap();
+    let other_established = peer_details.connections.len();
+    peer_details.connections.push(connection_id);
+    gs.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+        peer_id: peer,
+        connection_id,
+        endpoint: &libp2p_core::ConnectedPoint::Dialer {
+            address,
+            role_override: Endpoint::Dialer,
+            port_use: PortUse::Reuse,
+        },
+        failed_addresses: &[],
+        other_established,
+    }));
+}
+
+/// Closes one of a peer's connections.
+fn close_connection<D, F>(
+    gs: &mut crate::Behaviour<D, F>,
+    peer: PeerId,
+    connection_id: ConnectionId,
+    address: Multiaddr,
+) where
+    D: DataTransform + Default + Clone + Send + 'static,
+    F: crate::TopicSubscriptionFilter + Clone + Default + Send + 'static,
+{
+    let remaining_established = gs.connected_peers[&peer].connections.len() - 1;
+    gs.on_swarm_event(FromSwarm::ConnectionClosed(ConnectionClosed {
+        peer_id: peer,
+        connection_id,
+        endpoint: &libp2p_core::ConnectedPoint::Dialer {
+            address,
+            role_override: Endpoint::Dialer,
+            port_use: PortUse::Reuse,
+        },
+        remaining_established,
+        cause: None,
+    }));
+}
+
+#[test]
+fn test_scoring_p6_peer_with_multiple_connections() {
+    let peer_score_params = PeerScoreParams {
+        ip_colocation_factor_threshold: 1.0,
+        ip_colocation_factor_weight: -1.0,
+        ..Default::default()
+    };
+
+    let (mut gs, _, _, _) = DefaultBehaviourTestBuilder::default()
+        .peer_no(0)
+        .topics(vec![])
+        .to_subscribe(false)
+        .gs_config(Config::default())
+        .explicit(0)
+        .outbound(0)
+        .scoring(Some((peer_score_params, PeerScoreThresholds::default())))
+        .create_network();
+
+    // Two peers share ip1, two peers share ip2. Each starts with connection 0.
+    let ip1 = Multiaddr::from(Ipv4Addr::new(10, 1, 2, 3));
+    let ip2 = Multiaddr::from(Ipv4Addr::new(10, 1, 2, 4));
+    let peer = add_peer_with_addr(&mut gs, &[], false, false, ip1.clone()).0;
+    let ip1_neighbour = add_peer_with_addr(&mut gs, &[], false, false, ip1.clone()).0;
+    let ip2_peer = add_peer_with_addr(&mut gs, &[], false, false, ip2.clone()).0;
+    let ip2_neighbour = add_peer_with_addr(&mut gs, &[], false, false, ip2.clone()).0;
+
+    let score =
+        |gs: &mut crate::Behaviour<_, _>, peer| gs.as_peer_score_mut().score_report(peer).score;
+    for p in [&peer, &ip1_neighbour, &ip2_peer, &ip2_neighbour] {
+        assert_eq!(score(&mut gs, p), -1.0);
+    }
+
+    // A second connection from the same ip opens and closes again: the peer still has a
+    // connection from ip1, so it must keep counting towards ip1.
+    open_extra_connection(&mut gs, peer, ConnectionId::new_unchecked(1), ip1.clone());
+    close_connection(&mut gs, peer, ConnectionId::new_unchecked(1), ip1.clone());
+    assert_eq!(score(&mut gs, &peer), -1.0);
+    assert_eq!(score(&mut gs, &ip1_neighbour), -1.0);
+
+    // The peer connects from ip2 as well, then its only ip1 connection closes: ip1 must be
+    // dropped even though the peer is still connected.
+    open_extra_connection(&mut gs, peer, ConnectionId::new_unchecked(2), ip2.clone());
+    assert_eq!(score(&mut gs, &peer), -1.0 + -4.0);
+    assert_eq!(score(&mut gs, &ip2_peer), -4.0);
+    close_connection(&mut gs, peer, ConnectionId::new_unchecked(0), ip1);
+    assert_eq!(score(&mut gs, &ip1_neighbour), 0.0);
+    assert_eq!(score(&mut gs, &peer), -4.0);
+    assert_eq!(score(&mut gs, &ip2_neighbour), -4.0);
 }
 
 #[test]
