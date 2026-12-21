@@ -50,6 +50,8 @@ impl PeerRecord {
     /// If this function succeeds, the [`SignedEnvelope`] contained a peer record with a valid
     /// signature and can hence be considered authenticated.
     ///
+    /// Addresses in the record that are empty or cannot be decoded are skipped.
+    ///
     /// For cross-implementation compatibility with Go/JS libp2p, use
     /// [`Self::from_signed_envelope_interop`].
     pub fn from_signed_envelope(envelope: SignedEnvelope) -> Result<Self, FromEnvelopeError> {
@@ -64,6 +66,8 @@ impl PeerRecord {
     ///
     /// If this function succeeds, the [`SignedEnvelope`] contained a peer record with a valid
     /// signature and can hence be considered authenticated.
+    ///
+    /// Addresses in the record that are empty or cannot be decoded are skipped.
     pub fn from_signed_envelope_interop(
         envelope: SignedEnvelope,
     ) -> Result<Self, FromEnvelopeError> {
@@ -86,11 +90,22 @@ impl PeerRecord {
         }
 
         let seq = record.seq;
+        // Skip empty and undecodable addresses rather than reject the record.
+        // The signature covers the whole payload, so every address kept is
+        // still one the peer signed, and an address using a protocol this
+        // version does not know does not discard the rest.
         let addresses = record
             .addresses
             .into_iter()
-            .map(|a| a.multiaddr.try_into())
-            .collect::<Result<Vec<_>, _>>()?;
+            .filter(|a| !a.multiaddr.is_empty())
+            .filter_map(|a| match Multiaddr::try_from(a.multiaddr) {
+                Ok(addr) => Some(addr),
+                Err(e) => {
+                    tracing::debug!(%peer_id, "Skipping undecodable peer record address: {e}");
+                    None
+                }
+            })
+            .collect();
 
         Ok(Self {
             peer_id,
@@ -108,6 +123,8 @@ impl PeerRecord {
     ///
     /// This is the same key that is used for authenticating every libp2p connection of your
     /// application, i.e. what you use when setting up your [`crate::transport::Transport`].
+    ///
+    /// Empty addresses are dropped.
     ///
     /// For cross-implementation compatibility with Go/JS libp2p, use [`Self::new_interop`].
     pub fn new(key: &Keypair, addresses: Vec<Multiaddr>) -> Result<Self, SigningError> {
@@ -127,6 +144,8 @@ impl PeerRecord {
     ///
     /// This is the same key that is used for authenticating every libp2p connection of your
     /// application, i.e. what you use when setting up your [`crate::transport::Transport`].
+    ///
+    /// Empty addresses are dropped.
     pub fn new_interop(key: &Keypair, addresses: Vec<Multiaddr>) -> Result<Self, SigningError> {
         Self::new_impl(key, addresses, STANDARD_DOMAIN_SEP, STANDARD_PAYLOAD_TYPE)
     }
@@ -137,6 +156,9 @@ impl PeerRecord {
         domain: &str,
         payload_type: &[u8],
     ) -> Result<Self, SigningError> {
+        // An empty multiaddr encodes to zero bytes, which other
+        // implementations decode as "/" and reject.
+        let addresses: Vec<Multiaddr> = addresses.into_iter().filter(|a| !a.is_empty()).collect();
         let seq = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("now() is never before UNIX_EPOCH")
@@ -205,6 +227,7 @@ pub enum FromEnvelopeError {
     #[error("The signer of the envelope is different than the peer id in the record")]
     MismatchedSignature,
     /// Failed to decode a multi-address.
+    #[deprecated(note = "No longer returned: undecodable addresses are skipped.")]
     #[error("Failed to decode bytes as MultiAddress")]
     InvalidMultiaddr(#[from] multiaddr::Error),
 }
@@ -307,5 +330,122 @@ mod tests {
             PeerRecord::from_signed_envelope_interop(envelope),
             Err(FromEnvelopeError::MismatchedSignature)
         ));
+    }
+
+    /// Bytes that do not decode as a multiaddr: an unknown protocol code.
+    const UNDECODABLE_ADDR: &[u8] = &[0xff, 0xff, 0xff, 0x0f];
+
+    /// Signs a peer record whose addresses are the given raw bytes, as a
+    /// remote implementation could send it.
+    fn envelope_with_raw_addrs(
+        key: &Keypair,
+        raw_addrs: Vec<Vec<u8>>,
+        domain: &str,
+        payload_type: &[u8],
+    ) -> SignedEnvelope {
+        let payload = proto::PeerRecord {
+            peer_id: key.public().to_peer_id().to_bytes(),
+            seq: 0,
+            addresses: raw_addrs
+                .into_iter()
+                .map(|multiaddr| proto::AddressInfo { multiaddr })
+                .collect(),
+        }
+        .encode_to_vec();
+
+        SignedEnvelope::new(key, String::from(domain), payload_type.to_vec(), payload).unwrap()
+    }
+
+    fn wire_addrs(record: &PeerRecord) -> Vec<Vec<u8>> {
+        let payload = record
+            .to_signed_envelope()
+            .payload_and_signing_key(String::from(STANDARD_DOMAIN_SEP), STANDARD_PAYLOAD_TYPE)
+            .unwrap()
+            .0
+            .to_vec();
+        proto::PeerRecord::decode(payload.as_slice())
+            .unwrap()
+            .addresses
+            .into_iter()
+            .map(|a| a.multiaddr)
+            .collect()
+    }
+
+    #[test]
+    fn decode_drops_empty_addrs_legacy() {
+        let key = Keypair::generate_ed25519();
+        let home: Multiaddr = HOME.parse().unwrap();
+        let envelope = envelope_with_raw_addrs(
+            &key,
+            vec![Vec::new(), home.to_vec(), Vec::new()],
+            LEGACY_DOMAIN_SEP,
+            LEGACY_PAYLOAD_TYPE.as_bytes(),
+        );
+
+        let record = PeerRecord::from_signed_envelope(envelope).unwrap();
+
+        assert_eq!(record.addresses(), [home]);
+    }
+
+    #[test]
+    fn decode_drops_empty_addrs_interop() {
+        let key = Keypair::generate_ed25519();
+        let home: Multiaddr = HOME.parse().unwrap();
+        let envelope = envelope_with_raw_addrs(
+            &key,
+            vec![Vec::new(), home.to_vec(), Vec::new()],
+            STANDARD_DOMAIN_SEP,
+            STANDARD_PAYLOAD_TYPE,
+        );
+
+        let record = PeerRecord::from_signed_envelope_interop(envelope).unwrap();
+
+        assert_eq!(record.addresses(), [home]);
+    }
+
+    #[test]
+    fn decode_skips_undecodable_addr_legacy() {
+        let key = Keypair::generate_ed25519();
+        let home: Multiaddr = HOME.parse().unwrap();
+        let envelope = envelope_with_raw_addrs(
+            &key,
+            vec![home.to_vec(), UNDECODABLE_ADDR.to_vec()],
+            LEGACY_DOMAIN_SEP,
+            LEGACY_PAYLOAD_TYPE.as_bytes(),
+        );
+
+        let record = PeerRecord::from_signed_envelope(envelope).unwrap();
+
+        assert_eq!(record.addresses(), [home]);
+    }
+
+    #[test]
+    fn decode_skips_undecodable_addr_interop() {
+        let key = Keypair::generate_ed25519();
+        let home: Multiaddr = HOME.parse().unwrap();
+        let envelope = envelope_with_raw_addrs(
+            &key,
+            vec![home.to_vec(), UNDECODABLE_ADDR.to_vec()],
+            STANDARD_DOMAIN_SEP,
+            STANDARD_PAYLOAD_TYPE,
+        );
+
+        let record = PeerRecord::from_signed_envelope_interop(envelope).unwrap();
+
+        assert_eq!(record.addresses(), [home]);
+    }
+
+    #[test]
+    fn new_drops_empty_addrs() {
+        let key = Keypair::generate_ed25519();
+        let home: Multiaddr = HOME.parse().unwrap();
+
+        let record = PeerRecord::new_interop(&key, vec![Multiaddr::empty(), home.clone()]).unwrap();
+
+        assert_eq!(record.addresses(), std::slice::from_ref(&home));
+        assert_eq!(wire_addrs(&record), [home.to_vec()]);
+        let reconstructed =
+            PeerRecord::from_signed_envelope_interop(record.to_signed_envelope()).unwrap();
+        assert_eq!(reconstructed, record);
     }
 }
