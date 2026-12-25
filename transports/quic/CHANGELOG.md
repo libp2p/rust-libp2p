@@ -1,7 +1,7 @@
 ## 0.15.0
 
 - Do not send a Server Name Indication in QUIC ClientHello messages.
-  See [issue 6911](https://github.com/libp2p/rust-libp2p/issues/6911).
+  See [PR 6922](https://github.com/libp2p/rust-libp2p/pull/6922).
 
 - Disable Quinn's client-side address-validation token cache to prevent tokens received from one
   peer being sent to an unrelated peer.
