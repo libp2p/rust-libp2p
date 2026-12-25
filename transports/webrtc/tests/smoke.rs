@@ -57,6 +57,34 @@ async fn smoke() {
     assert_eq!(b_connected, a_peer_id);
 }
 
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn small_write_then_large_write() {
+    let (_, mut a_transport) = create_transport();
+    let (_, mut b_transport) = create_transport();
+
+    let addr = start_listening(&mut a_transport, "/ip4/127.0.0.1/udp/0/webrtc-direct").await;
+    start_listening(&mut b_transport, "/ip4/127.0.0.1/udp/0/webrtc-direct").await;
+
+    // Keep the listener's muxer alive and drive both transports for the duration of the test.
+    let (_listener_muxer, (_, mut dialer)) =
+        connect(&mut a_transport, &mut b_transport, addr).await;
+    tokio::spawn(async move { while a_transport.next().await.is_some() {} });
+    tokio::spawn(async move { while b_transport.next().await.is_some() {} });
+
+    let mut stream = future::poll_fn(|cx| {
+        let _ = dialer.poll_unpin(cx)?;
+        dialer.poll_outbound_unpin(cx)
+    })
+    .await
+    .unwrap();
+
+    // Both writes must not be coalesced into one SCTP message larger than 16 KiB.
+    stream.write_all(&[1; 8]).await.unwrap();
+    stream.write_all(&[2; 64 * 1024]).await.unwrap();
+    stream.flush().await.unwrap();
+}
+
 // Note: This test should likely be ported to the muxer compliance test suite.
 #[test]
 #[tracing_test::traced_test]
