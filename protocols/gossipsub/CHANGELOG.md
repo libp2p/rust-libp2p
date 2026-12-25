@@ -1,5 +1,8 @@
 ## 0.51.0
 
+- Do not opportunistically graft a peer that was pruned from the same topic earlier in the same heartbeat.
+  See [PR 6928](https://github.com/libp2p/rust-libp2p/pull/6928).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
