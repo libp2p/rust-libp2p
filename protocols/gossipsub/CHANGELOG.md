@@ -1,5 +1,19 @@
 ## 0.51.0
 
+- Notice that the remote closed or reset the substream we write on, by reading from it, and open
+  a new one. A write to a substream that the remote had closed and dropped did not always fail,
+  and over yamux it never did, so everything sent afterwards was lost for the rest of the
+  connection.
+- Reset the inbound substream when an RPC on it is rejected, instead of closing our side of it,
+  so that the sender sees the failure and opens a new substream.
+  See [issue 6668](https://github.com/libp2p/rust-libp2p/issues/6668).
+
+- Count substream attempts over the last minute instead of over the whole life of the connection.
+  A connection whose substreams were replaced now and then had its handler disabled at the fifth
+  one, however far apart they were.
+- Open a new outbound substream after one failed, after a delay that doubles with each recent
+  attempt. The handler used to wait until something unrelated woke the connection.
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
