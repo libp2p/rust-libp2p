@@ -1966,6 +1966,7 @@ fn test_ihave_not_sent_to_partial_peers() {
         .peer_no(config.mesh_n_high())
         .topics(vec!["test-topic".into()])
         .to_subscribe(true)
+        .supports_partial(true)
         .gs_config(config)
         .create_network();
     // Graft all initial peers to fill the mesh
@@ -2117,4 +2118,60 @@ fn test_handle_publish_skips_stale_partial() {
         0b11111111,
         "Response should serve all cached parts, not the stale subset"
     );
+}
+
+#[test]
+fn test_full_relay_to_partial_peer_when_local_does_not_support_partial() {
+    let (mut gs, _, _, topics) = DefaultBehaviourTestBuilder::default()
+        .peer_no(0)
+        .topics(vec!["test-partial".into()])
+        .to_subscribe(true)
+        .create_network();
+    let topic_hash = topics[0].clone();
+
+    let add = |gs: &mut _, partial| {
+        add_peer_with_addr_and_kind(
+            gs,
+            slice::from_ref(&topic_hash),
+            false,
+            false,
+            Multiaddr::empty(),
+            Some(PeerKind::Gossipsubv1_3),
+            partial,
+            partial,
+        )
+    };
+    let (sender, _) = add(&mut gs, false);
+    let (mesh_peer, mut mesh_queue) = add(&mut gs, true);
+    let (_other_peer, mut other_queue) = add(&mut gs, true);
+    gs.mesh
+        .insert(topic_hash.clone(), BTreeSet::from([sender, mesh_peer]));
+
+    let mut message = random_message(&mut 0, &topics);
+    message.topic = topic_hash.clone();
+    gs.on_connection_handler_event(
+        sender,
+        ConnectionId::new_unchecked(0),
+        HandlerEvent::Message {
+            rpc: RpcIn {
+                messages: vec![message],
+                subscriptions: vec![],
+                control_msgs: vec![],
+                partial_message: None,
+            },
+            invalid_messages: vec![],
+        },
+    );
+    let mut relayed = 0;
+    while let Some(rpc) = mesh_queue.try_pop() {
+        relayed += matches!(rpc, RpcOut::Publish { .. }) as usize;
+    }
+
+    gs.emit_gossip();
+    let mut ihave = 0;
+    while let Some(rpc) = other_queue.try_pop() {
+        ihave += matches!(rpc, RpcOut::IHave(_)) as usize;
+    }
+
+    assert_eq!((relayed, ihave), (1, 1), "(relayed messages, IHAVE)");
 }

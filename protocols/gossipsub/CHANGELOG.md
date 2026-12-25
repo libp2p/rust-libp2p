@@ -1,5 +1,8 @@
 ## 0.51.0
 
+- Forward full messages and send IHAVE to peers that request partial messages when partial messages are not locally enabled for the topic.
+  See [PR 6927](https://github.com/libp2p/rust-libp2p/pull/6927).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).

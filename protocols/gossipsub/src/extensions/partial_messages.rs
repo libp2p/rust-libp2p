@@ -445,6 +445,11 @@ impl State {
             .unwrap_or(false)
     }
 
+    /// Check if we send the peer partial messages on the topic, in place of full messages.
+    pub(crate) fn sends_partial(&self, peer_id: &PeerId, topic_hash: &TopicHash) -> bool {
+        self.opts(topic_hash).supports_partial && self.requests_partial(peer_id, topic_hash)
+    }
+
     /// Check if the peer supports partial messages for the topic.
     pub(crate) fn supports_partial(&self, peer_id: &PeerId, topic_hash: &TopicHash) -> bool {
         self.peer_subscriptions
