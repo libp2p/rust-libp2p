@@ -96,6 +96,46 @@ async fn connect() {
     assert_eq!(established_conn_id, reported_conn_id);
 }
 
+#[tokio::test]
+async fn relayed_connection_closes_after_direct_connection() {
+    let mut relay = build_relay();
+    let mut dst = build_client_with_idle_timeout(Duration::from_millis(100));
+    let mut src = build_client_with_idle_timeout(Duration::from_millis(100));
+
+    let (_, relay_tcp_addr) = relay.listen().with_tcp_addr_external().await;
+    dst.listen().await;
+    src.listen().await;
+
+    let relay_peer_id = *relay.local_peer_id();
+    let dst_peer_id = *dst.local_peer_id();
+
+    tokio::spawn(relay.loop_on_next());
+
+    let dst_relayed_addr = relay_tcp_addr
+        .with(Protocol::P2p(relay_peer_id))
+        .with(Protocol::P2pCircuit)
+        .with(Protocol::P2p(dst_peer_id));
+    dst.listen_on(dst_relayed_addr.clone()).unwrap();
+
+    wait_for_reservation(&mut dst, dst_relayed_addr.clone(), relay_peer_id, false).await;
+    tokio::spawn(dst.loop_on_next());
+
+    src.dial_and_wait(dst_relayed_addr).await;
+
+    src.wait(|e| match e {
+        SwarmEvent::Behaviour(ClientEvent::Dcutr(dcutr::Event { result: Ok(_), .. })) => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // The relay would only end the circuit after two minutes, `wait` gives up long before that.
+    src.wait(|e| match e {
+        SwarmEvent::ConnectionClosed { endpoint, .. } if endpoint.is_relayed() => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
 fn build_relay() -> Swarm<Relay> {
     Swarm::new_ephemeral_tokio(|identity| {
         let local_peer_id = identity.public().to_peer_id();
@@ -124,6 +164,14 @@ struct Relay {
 }
 
 fn build_client() -> Swarm<Client> {
+    build_client_with_config(Config::with_tokio_executor())
+}
+
+fn build_client_with_idle_timeout(timeout: Duration) -> Swarm<Client> {
+    build_client_with_config(Config::with_tokio_executor().with_idle_connection_timeout(timeout))
+}
+
+fn build_client_with_config(config: Config) -> Swarm<Client> {
     let local_key = identity::Keypair::generate_ed25519();
     let local_peer_id = local_key.public().to_peer_id();
 
@@ -148,7 +196,7 @@ fn build_client() -> Swarm<Client> {
             )),
         },
         local_peer_id,
-        Config::with_tokio_executor(),
+        config,
     )
 }
 

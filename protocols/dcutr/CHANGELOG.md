@@ -3,6 +3,9 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Stop keeping the relayed connection alive once a direct connection is established.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 <!-- Update to libp2p-swarm v0.49.0 -->
 
 ## 0.15.0
