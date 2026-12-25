@@ -7,6 +7,8 @@ enum KeyType {
   Ed25519 = 1;
   Secp256k1 = 2;
   ECDSA = 3;
+  PKIX = 0x40;
+  PKCS8 = 0x41;
 }
 
 message PublicKey {
