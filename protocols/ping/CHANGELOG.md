@@ -1,7 +1,7 @@
 ## 0.49.0
 
 - Answer inbound pings without delay on transports that only wake the task reading from a stream, such as QUIC.
-  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6930](https://github.com/libp2p/rust-libp2p/pull/6930).
 
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
