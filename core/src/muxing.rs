@@ -58,18 +58,26 @@ use futures::{
 };
 use multiaddr::Multiaddr;
 
-pub use self::boxed::{StreamMuxerBox, SubstreamBox};
+pub use self::{
+    boxed::{StreamMuxerBox, SubstreamBox},
+    reset::{ResetStream, StreamErrorCode, StreamReset},
+};
 
 mod boxed;
+mod reset;
 
 /// Provides multiplexing for a connection by allowing users to open substreams.
 ///
-/// A substream created by a [`StreamMuxer`] is a type that implements [`AsyncRead`] and
-/// [`AsyncWrite`]. The [`StreamMuxer`] itself is modelled closely after [`AsyncWrite`]. It features
-/// `poll`-style functions that allow the implementation to make progress on various tasks.
+/// A substream created by a [`StreamMuxer`] is a type that implements [`AsyncRead`],
+/// [`AsyncWrite`] and [`ResetStream`]. The [`StreamMuxer`] itself is modelled closely after
+/// [`AsyncWrite`]. It features `poll`-style functions that allow the implementation to make
+/// progress on various tasks.
 pub trait StreamMuxer {
     /// Type of the object that represents the raw substream where data can be read and written.
-    type Substream: AsyncRead + AsyncWrite;
+    ///
+    /// If the remote resets the substream, reads and writes should fail with an
+    /// [`io::Error`](std::io::Error) that wraps a [`StreamReset`].
+    type Substream: AsyncRead + AsyncWrite + ResetStream;
 
     /// Error type of the muxer
     type Error: std::error::Error;

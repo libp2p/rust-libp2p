@@ -834,6 +834,7 @@ mod tests {
     use futures::{AsyncRead, AsyncWrite, future};
     use libp2p_core::{
         StreamMuxer,
+        muxing::{ResetStream, StreamErrorCode},
         upgrade::{DeniedUpgrade, InboundUpgrade, OutboundUpgrade, UpgradeInfo},
     };
     use quickcheck::*;
@@ -1135,6 +1136,10 @@ mod tests {
 
     struct PendingSubstream {
         _weak: Weak<()>,
+    }
+
+    impl ResetStream for PendingSubstream {
+        fn reset(self: Pin<&mut Self>, _: StreamErrorCode) {}
     }
 
     impl AsyncRead for PendingSubstream {

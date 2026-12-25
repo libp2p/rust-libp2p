@@ -1,5 +1,9 @@
 ## 0.15.0
 
+- Send and receive error codes on stream resets.
+  A reset is signalled to the remote via `RESET_STREAM` and `STOP_SENDING`.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Disable Quinn's client-side address-validation token cache to prevent tokens received from one
   peer being sent to an unrelated peer.
   See [PR 6899](https://github.com/libp2p/rust-libp2p/pull/6899)

@@ -25,6 +25,7 @@ use std::{
 };
 
 use futures::prelude::*;
+use libp2p_core::muxing::{ResetStream, StreamErrorCode};
 use libp2p_webrtc_utils::MAX_MSG_LEN;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt};
 use webrtc::data::data_channel::{DataChannel, PollDataChannel};
@@ -51,6 +52,13 @@ impl Stream {
         (Self { inner }, drop_listener)
     }
 }
+impl ResetStream for Stream {
+    fn reset(self: Pin<&mut Self>, _: StreamErrorCode) {
+        // The WebRTC message framing has no means to transmit an error code yet.
+        // Dropping the stream sends a message with the `RESET` flag.
+    }
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         self: Pin<&mut Self>,
