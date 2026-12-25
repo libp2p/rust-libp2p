@@ -1,5 +1,8 @@
 ## 0.11.0-alpha
 
+- Turn off multicast DNS for ICE, which webrtc-direct never uses.
+  See [PR 6905](https://github.com/libp2p/rust-libp2p/pull/6905).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
