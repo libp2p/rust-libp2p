@@ -1,5 +1,8 @@
 ## 0.11.0-alpha
 
+- Fix `outbound packet larger than maximum message size` error when a small write is followed by a large write without an explicit flush.
+  See [PR 6925](https://github.com/libp2p/rust-libp2p/pull/6925).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 

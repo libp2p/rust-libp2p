@@ -23,7 +23,7 @@ use futures::{AsyncRead, AsyncWrite};
 
 use crate::{
     proto::Message,
-    stream::{MAX_DATA_LEN, MAX_MSG_LEN, VARINT_LEN},
+    stream::{MAX_MSG_LEN, VARINT_LEN},
 };
 
 pub(crate) type FramedDc<T> = Framed<T, prost_codec::Codec<Message>>;
@@ -32,9 +32,12 @@ where
     T: AsyncRead + AsyncWrite,
 {
     let mut framed = Framed::new(inner, codec());
-    // If not set, `Framed` buffers up to 131kB of data before sending, which leads to "outbound
-    // packet larger than maximum message size" error in webrtc-rs.
-    framed.set_send_high_water_mark(MAX_DATA_LEN);
+    // Each write becomes exactly one SCTP message, and webrtc-rs rejects messages larger than
+    // the 16 KiB `max-message-size` advertised in the SDP. `set_send_high_water_mark` only
+    // flushes the buffer while `buffer.len() >= high_water_mark` before appending the next frame,
+    // so any value above 1 lets a small buffered frame coalesce with a full 16 KiB frame into an
+    // oversized message. Flush every buffered frame before accepting the next one.
+    framed.set_send_high_water_mark(1);
     framed
 }
 

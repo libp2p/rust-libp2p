@@ -1,5 +1,8 @@
 ## 0.6.0
 
+- Flush buffered frames before queuing another frame, preventing a small write followed by a large write from exceeding the 16 KiB data-channel message limit.
+  See [PR 6925](https://github.com/libp2p/rust-libp2p/pull/6925).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
