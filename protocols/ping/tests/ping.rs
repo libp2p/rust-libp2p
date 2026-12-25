@@ -22,8 +22,10 @@
 
 use std::{num::NonZeroU8, time::Duration};
 
+use libp2p_core::{Transport as _, muxing::StreamMuxerBox};
+use libp2p_identity::Keypair;
 use libp2p_ping as ping;
-use libp2p_swarm::{Swarm, SwarmEvent, dummy};
+use libp2p_swarm::{Config, Swarm, SwarmEvent, dummy};
 use libp2p_swarm_test::SwarmExt;
 use quickcheck::*;
 
@@ -59,6 +61,54 @@ fn assert_ping_rtt_less_than_50ms(e: ping::Event) {
     let rtt = e.result.expect("a ping success");
 
     assert!(rtt < Duration::from_millis(50))
+}
+
+/// Over QUIC, a stream only wakes the task that waits to read from it. The listener's own ping
+/// timer never fires here, so nothing else wakes its handler.
+#[tokio::test]
+async fn answers_consecutive_pings_over_quic() {
+    let mut listener = new_quic_swarm(Duration::from_secs(3600));
+    let mut dialer = new_quic_swarm(Duration::from_millis(10));
+
+    listener
+        .listen_on("/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap())
+        .unwrap();
+    let addr = listener
+        .wait(|e| match e {
+            SwarmEvent::NewListenAddr { address, .. } => Some(address),
+            _ => None,
+        })
+        .await;
+    tokio::spawn(listener.loop_on_next());
+    dialer.dial(addr).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..10 {
+            dialer
+                .wait(|e| match e {
+                    SwarmEvent::Behaviour(ping::Event { result, .. }) => Some(result),
+                    _ => None,
+                })
+                .await
+                .expect("a ping success");
+        }
+    })
+    .await
+    .expect("every ping to be answered without delay");
+}
+
+fn new_quic_swarm(interval: Duration) -> Swarm<ping::Behaviour> {
+    let keypair = Keypair::generate_ed25519();
+    let transport = libp2p_quic::tokio::Transport::new(libp2p_quic::Config::new(&keypair))
+        .map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer)))
+        .boxed();
+
+    Swarm::new(
+        transport,
+        ping::Behaviour::new(ping::Config::new().with_interval(interval)),
+        keypair.public().to_peer_id(),
+        Config::with_tokio_executor(),
+    )
 }
 
 #[tokio::test]

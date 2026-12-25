@@ -265,6 +265,9 @@ impl ConnectionHandler for Handler {
 
                     // A ping from a remote peer has been answered, wait for the next.
                     self.inbound = Some(protocol::recv_ping(stream).boxed());
+                    // The new future must be polled to register a waker for the stream. Go through
+                    // the task instead of a loop, so that other work gets its turn.
+                    cx.waker().wake_by_ref();
                 }
             }
         }
