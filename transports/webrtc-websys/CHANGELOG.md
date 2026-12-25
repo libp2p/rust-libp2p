@@ -7,6 +7,10 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Switch to a fallible binding for `createDataChannel`, allowing for graceful
+  recovery from closed connections.
+  See [PR 6732](https://github.com/libp2p/rust-libp2p/pull/6732)
+
 ## 0.5.0
 
 - Require `getrandom/js` feature only under `wasm` target.
