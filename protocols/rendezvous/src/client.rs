@@ -26,7 +26,7 @@ use std::{
 };
 
 use futures::{
-    future::{BoxFuture, FutureExt},
+    future::{AbortHandle, Abortable, Aborted, BoxFuture, FutureExt},
     stream::{FuturesUnordered, StreamExt},
 };
 use libp2p_core::{Endpoint, Multiaddr, PeerRecord, transport::PortUse};
@@ -61,7 +61,12 @@ pub struct Behaviour {
 
     /// Tracks the expiry of registrations that we have discovered and stored in `discovered_peers`
     /// otherwise we have a memory leak.
-    expiring_registrations: FuturesUnordered<BoxFuture<'static, (PeerId, Namespace)>>,
+    expiring_registrations:
+        FuturesUnordered<BoxFuture<'static, Result<(PeerId, Namespace), Aborted>>>,
+
+    /// Abort handles of the expiry timers in `expiring_registrations`, used to cancel the timer
+    /// of a registration that is superseded by a newer discovery of the same peer and namespace.
+    expiry_handles: HashMap<(PeerId, Namespace), AbortHandle>,
 
     external_addresses: ExternalAddresses,
 }
@@ -84,6 +89,7 @@ impl Behaviour {
             expiring_registrations: FuturesUnordered::from_iter(vec![
                 futures::future::pending().boxed(),
             ]),
+            expiry_handles: Default::default(),
             external_addresses: Default::default(),
         }
     }
@@ -310,9 +316,13 @@ impl NetworkBehaviour for Behaviour {
                 Poll::Pending => {}
             }
 
-            if let Poll::Ready(Some((peer, expired_registration))) =
-                self.expiring_registrations.poll_next_unpin(cx)
-            {
+            if let Poll::Ready(Some(expired)) = self.expiring_registrations.poll_next_unpin(cx) {
+                // A timer of a registration that was superseded by a newer discovery.
+                let Ok((peer, expired_registration)) = expired else {
+                    continue;
+                };
+                self.expiry_handles
+                    .remove(&(peer, expired_registration.clone()));
                 let Some(registrations) = self.discovered_peers.get_mut(&peer) else {
                     continue;
                 };
@@ -417,13 +427,24 @@ impl Behaviour {
                         .or_default()
                         .insert(namespace.clone(), addresses.to_owned());
 
-                    // Push registration expiry future.
+                    // Push registration expiry future, replacing the timer of a previous
+                    // discovery of the same registration.
+                    let (abort_handle, abort_registration) = AbortHandle::new_pair();
+                    if let Some(previous) = self
+                        .expiry_handles
+                        .insert((peer_id, namespace.clone()), abort_handle)
+                    {
+                        previous.abort();
+                    }
                     self.expiring_registrations.push(
-                        async move {
-                            // if the timer errors we consider it expired
-                            futures_timer::Delay::new(Duration::from_secs(ttl)).await;
-                            (peer_id, namespace)
-                        }
+                        Abortable::new(
+                            async move {
+                                // if the timer errors we consider it expired
+                                futures_timer::Delay::new(Duration::from_secs(ttl)).await;
+                                (peer_id, namespace)
+                            },
+                            abort_registration,
+                        )
                         .boxed(),
                     );
                 });
