@@ -46,6 +46,10 @@ const DEFAULT_MAX_TOPICS: usize = 300;
 // store metrics.
 const DEFAULT_MAX_NEVER_SUBSCRIBED_TOPICS: usize = 50;
 
+// Maximum length in bytes of a topic for which there has never been a subscription that we store
+// metrics for. These topics are chosen by remote peers and each one is kept as a metric label.
+const MAX_NEVER_SUBSCRIBED_TOPIC_LEN: usize = 256;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// This provides an upper bound to the number of mesh topics we create metrics for. It
@@ -457,7 +461,8 @@ impl Metrics {
     fn register_topic(&mut self, topic: &TopicHash) -> Result<(), ()> {
         if self.topic_info.contains_key(topic) {
             Ok(())
-        } else if self.topic_info.len() < self.max_topics
+        } else if topic.as_str().len() <= MAX_NEVER_SUBSCRIBED_TOPIC_LEN
+            && self.topic_info.len() < self.max_topics
             && self.non_subscription_topics_count() < self.max_never_subscribed_topics
         {
             // This is a topic without an explicit subscription and we register it if we are within
@@ -466,7 +471,8 @@ impl Metrics {
             self.topic_subscription_status.get_or_create(topic).set(0);
             Ok(())
         } else {
-            // We don't know this topic and there is no space left to store it
+            // We don't know this topic and it is either too long or there is no space left to
+            // store it
             Err(())
         }
     }
@@ -856,5 +862,40 @@ struct MeshPeerLabel {
 impl MetricConstructor<Histogram> for HistBuilder {
     fn new_metric(&self) -> Histogram {
         Histogram::new(self.buckets.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn topic_of_len(len: usize) -> TopicHash {
+        TopicHash::from_raw("a".repeat(len))
+    }
+
+    #[test]
+    fn never_subscribed_topic_over_length_cap_is_not_registered() {
+        let mut metrics = Metrics::new(&mut Registry::default(), Config::default());
+
+        let at_cap = topic_of_len(MAX_NEVER_SUBSCRIBED_TOPIC_LEN);
+        let over_cap = topic_of_len(MAX_NEVER_SUBSCRIBED_TOPIC_LEN + 1);
+
+        assert!(metrics.register_topic(&at_cap).is_ok());
+        assert!(metrics.register_topic(&over_cap).is_err());
+        assert!(!metrics.topic_info.contains_key(&over_cap));
+    }
+
+    #[test]
+    fn subscribed_topic_over_length_cap_is_registered() {
+        let mut metrics = Metrics::new(&mut Registry::default(), Config::default());
+
+        let joined = topic_of_len(MAX_NEVER_SUBSCRIBED_TOPIC_LEN + 1);
+        let allowed = topic_of_len(MAX_NEVER_SUBSCRIBED_TOPIC_LEN + 2);
+
+        metrics.joined(&joined);
+        metrics.register_allowed_topics(vec![allowed.clone()]);
+
+        assert!(metrics.register_topic(&joined).is_ok());
+        assert!(metrics.register_topic(&allowed).is_ok());
     }
 }
