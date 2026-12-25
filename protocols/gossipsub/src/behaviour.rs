@@ -2837,7 +2837,7 @@ where
                     let filter = filter
                         && !self
                             .partial_messages_extension
-                            .requests_partial(peer, topic_hash);
+                            .sends_partial(peer, topic_hash);
                     filter
                 });
 
@@ -3019,7 +3019,7 @@ where
                 #[cfg(feature = "partial-messages")]
                 if self
                     .partial_messages_extension
-                    .requests_partial(peer_id, topic)
+                    .sends_partial(peer_id, topic)
                 {
                     continue;
                 }
