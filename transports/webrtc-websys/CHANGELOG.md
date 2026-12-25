@@ -7,6 +7,9 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Unset `RtcDataChannel`'s event handlers when the last handle to a stream's
+  data channel is dropped.
+
 ## 0.5.0
 
 - Require `getrandom/js` feature only under `wasm` target.
