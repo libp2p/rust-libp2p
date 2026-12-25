@@ -1,7 +1,7 @@
 ## 0.11.0-alpha
 
 - Update webrtc-rs to `v0.17.5`, which fixes dials that failed with "data channel opening took longer than 10 seconds".
-  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+  See [PR 6931](https://github.com/libp2p/rust-libp2p/pull/6931).
 
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
