@@ -2589,6 +2589,11 @@ where
                             !peers.contains(peer_id)
                                 && !explicit_peers.contains(peer_id)
                                 && !backoffs.is_backoff_with_slack(topic_hash, peer_id)
+                                // The backoff for peers pruned above is only stored at the end
+                                // of the heartbeat, so do not graft a peer we just pruned.
+                                && !to_prune
+                                    .get(peer_id)
+                                    .is_some_and(|topics| topics.contains(topic_hash))
                                 && scores.get(peer_id).map(|r| r.score).unwrap_or_default() > median
                         },
                     );

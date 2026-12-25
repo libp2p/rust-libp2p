@@ -2117,3 +2117,55 @@ fn test_subscribe_and_graft_with_negative_score() {
     // nobody got penalized
     assert!(gs1.as_peer_score_mut().score_report(&p2).score >= original_score);
 }
+
+#[test]
+fn test_opportunistic_graft_skips_peers_pruned_in_same_heartbeat() {
+    let config = ConfigBuilder::default()
+        .mesh_n_low(6)
+        .mesh_n(8)
+        .mesh_n_high(12)
+        .opportunistic_graft_ticks(1)
+        .build()
+        .unwrap();
+    let params = PeerScoreParams {
+        app_specific_weight: 1.0,
+        ..Default::default()
+    };
+    let thresholds = PeerScoreThresholds {
+        opportunistic_graft_threshold: 5.0,
+        ..Default::default()
+    };
+
+    // which peers are pruned is random
+    for round in 0..50 {
+        let (mut gs, peers, mut queues, topics) = DefaultBehaviourTestBuilder::default()
+            .peer_no(12)
+            .topics(vec!["test".into()])
+            .to_subscribe(true)
+            .gs_config(config.clone())
+            .scoring(Some((params.clone(), thresholds.clone())))
+            .create_network();
+        for (i, peer) in peers.iter().enumerate() {
+            let score = match i {
+                0..4 => 3.0,
+                4 => 2.0,
+                _ => 0.0,
+            };
+            gs.set_application_score(peer, score);
+            gs.handle_graft(peer, topics.clone());
+        }
+        assert_eq!(gs.mesh[&topics[0]].len(), 12);
+
+        gs.heartbeat();
+
+        for peer in &gs.mesh[&topics[0]] {
+            let queue = queues.get_mut(peer).unwrap();
+            while let Some(rpc) = queue.try_pop() {
+                assert!(
+                    !matches!(rpc, RpcOut::Prune(_)),
+                    "round {round}: PRUNE sent to a peer that is still in the mesh"
+                );
+            }
+        }
+    }
+}
