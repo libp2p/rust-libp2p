@@ -23,7 +23,7 @@
 use std::{
     collections::{HashMap, HashSet},
     thread::sleep,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use libp2p_identity::PeerId;
@@ -545,4 +545,51 @@ fn test_graft_after_unsubscribe_backoff_of_peer() {
     let score = gs.as_peer_score_mut().score_report(&peer).score;
     let in_mesh = gs.mesh[&topic].contains(&peer);
     assert_eq!((in_mesh, score), (true, 0.0));
+}
+
+/// Returns how long the backoff of the peer lasts after it unsubscribes and sends the given PRUNE
+/// backoff, if any.
+fn backoff_after_unsubscribe(prune_backoff: Option<u64>) -> Duration {
+    let config = ConfigBuilder::default()
+        .prune_backoff(Duration::from_secs(60))
+        .unsubscribe_backoff(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let (mut gs, peers, _queues, topics) = DefaultBehaviourTestBuilder::default()
+        .peer_no(1)
+        .topics(vec!["test".into()])
+        .to_subscribe(true)
+        .gs_config(config)
+        .create_network();
+    let (peer, topic) = (peers[0], topics[0].clone());
+    gs.handle_graft(&peer, topics.clone());
+    gs.handle_received_subscriptions(
+        &[Subscription {
+            action: SubscriptionAction::Unsubscribe,
+            topic_hash: topic.clone(),
+            options: Default::default(),
+        }],
+        &peer,
+    );
+    if let Some(backoff) = prune_backoff {
+        gs.handle_prune(&peer, vec![(topic.clone(), vec![], Some(backoff))]);
+    }
+    gs.backoffs
+        .get_backoff_time(&topic, &peer)
+        .expect("a backoff is recorded")
+        .saturating_duration_since(Instant::now())
+}
+
+/// A peer that unsubscribes without a PRUNE gets the unsubscribe backoff.
+#[test]
+fn test_unsubscribe_without_prune_records_unsubscribe_backoff() {
+    let remaining = backoff_after_unsubscribe(None);
+    assert!(remaining > Duration::from_secs(9) && remaining <= Duration::from_secs(10));
+}
+
+/// A longer backoff in the PRUNE of the peer still wins over the unsubscribe backoff.
+#[test]
+fn test_longer_prune_backoff_wins_after_unsubscribe() {
+    let remaining = backoff_after_unsubscribe(Some(30));
+    assert!(remaining > Duration::from_secs(29) && remaining <= Duration::from_secs(30));
 }
