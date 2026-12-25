@@ -21,7 +21,7 @@
 //! A set of metrics used to help track and diagnose the network behaviour of the gossipsub
 //! protocol.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use prometheus_client::{
     encoding::{EncodeLabelSet, EncodeLabelValue},
@@ -35,8 +35,9 @@ use prometheus_client::{
 };
 
 use crate::{
+    time_cache::DuplicateCache,
     topic::TopicHash,
-    types::{MessageAcceptance, PeerKind},
+    types::{MessageAcceptance, MessageId, PeerKind},
 };
 
 // Default value that limits for how many topics do we store metrics.
@@ -117,6 +118,10 @@ pub(crate) struct Metrics {
     // Auxiliary variables
     /// Information needed to decide if a topic is allowed or not.
     topic_info: HashMap<TopicHash, EverSubscribed>,
+    /// The ids of the messages we published ourselves, kept for as long as the entries of the
+    /// behaviour's duplicate cache. Used to tell the duplicates of our own messages apart from the
+    /// duplicates of messages we first received from a peer.
+    published_message_ids: DuplicateCache<MessageId>,
 
     // Metrics per known topic
     /// Status of our subscription to this topic. This metric allows analyzing other topic metrics
@@ -165,6 +170,12 @@ pub(crate) struct Metrics {
     topic_msg_recv_bytes_unfiltered: Family<TopicHash, Counter>,
     /// Bytes received from last gossip message for each topic (without filtering duplicates).
     topic_msg_last_recv_bytes_unfiltered: Family<TopicHash, Gauge>,
+    /// Number of duplicate gossipsub messages received on each topic, split by whether we
+    /// published the message ourselves or first received it from a peer.
+    topic_msg_recv_duplicate_counts: Family<DuplicateLabel, Counter>,
+    /// Bytes received from duplicate gossip messages for each topic, split by whether we
+    /// published the message ourselves or first received it from a peer.
+    topic_msg_recv_duplicate_bytes: Family<DuplicateLabel, Counter>,
 
     // Metrics related to scoring
     /// Histogram of the scores for each mesh topic.
@@ -207,7 +218,13 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    pub(crate) fn new(registry: &mut Registry, config: Config) -> Self {
+    /// Creates the metrics and registers them with `registry`. `duplicate_cache_time` is the
+    /// time the behaviour remembers a message for, see [`crate::Config::duplicate_cache_time`].
+    pub(crate) fn new(
+        registry: &mut Registry,
+        config: Config,
+        duplicate_cache_time: Duration,
+    ) -> Self {
         // Destructure the config to be sure everything is used.
         let Config {
             max_topics,
@@ -317,6 +334,16 @@ impl Metrics {
             "Bytes received from last gossip message for each topic (without duplicates being filtered)"
         );
 
+        let topic_msg_recv_duplicate_counts = register_family!(
+            "topic_msg_recv_duplicate_counts",
+            "Number of duplicate gossip messages received on each topic, by whether we published the message or first received it from a peer"
+        );
+
+        let topic_msg_recv_duplicate_bytes = register_family!(
+            "topic_msg_recv_duplicate_bytes",
+            "Bytes received from duplicate gossip messages for each topic, by whether we published the message or first received it from a peer"
+        );
+
         let hist_builder = HistBuilder {
             buckets: score_buckets,
         };
@@ -413,6 +440,7 @@ impl Metrics {
             max_topics,
             max_never_subscribed_topics,
             topic_info: HashMap::default(),
+            published_message_ids: DuplicateCache::new(duplicate_cache_time),
             topic_subscription_status,
             topic_peers_count,
             invalid_messages,
@@ -432,6 +460,8 @@ impl Metrics {
             topic_msg_last_recv_bytes,
             topic_msg_recv_bytes_unfiltered,
             topic_msg_last_recv_bytes_unfiltered,
+            topic_msg_recv_duplicate_counts,
+            topic_msg_recv_duplicate_bytes,
             score_per_mesh,
             scoring_penalties,
             peers_per_protocol,
@@ -601,6 +631,12 @@ impl Metrics {
         }
     }
 
+    /// Remembers the id of a message we published, so that the duplicates we receive of it are
+    /// recorded as duplicates of a published message.
+    pub(crate) fn register_published_message_id(&mut self, msg_id: &MessageId) {
+        self.published_message_ids.insert(msg_id.clone());
+    }
+
     /// Register sending a message over a topic.
     pub(crate) fn msg_sent(&mut self, topic_hash: &TopicHash, partial: bool, bytes: usize) {
         if self.register_topic(topic_hash).is_ok() {
@@ -643,6 +679,50 @@ impl Metrics {
                 .get_or_create(topic)
                 .set(bytes as i64);
         }
+    }
+
+    /// Register that a duplicate of an already seen message was received.
+    pub(crate) fn msg_recvd_duplicate(
+        &mut self,
+        topic: &TopicHash,
+        msg_id: &MessageId,
+        bytes: usize,
+    ) {
+        if self.register_topic(topic).is_ok() {
+            let origin = if self.published_message_ids.contains(msg_id) {
+                DuplicateOrigin::Published
+            } else {
+                DuplicateOrigin::Received
+            };
+            let label = DuplicateLabel {
+                hash: topic.to_string(),
+                origin,
+            };
+            self.topic_msg_recv_duplicate_counts
+                .get_or_create(&label)
+                .inc();
+            self.topic_msg_recv_duplicate_bytes
+                .get_or_create(&label)
+                .inc_by(bytes as u64);
+        }
+    }
+
+    /// Returns the number of duplicates, and their total size in bytes, recorded for a topic and
+    /// origin.
+    #[cfg(test)]
+    pub(crate) fn recv_duplicates(&self, topic: &TopicHash, origin: DuplicateOrigin) -> (u64, u64) {
+        let label = DuplicateLabel {
+            hash: topic.to_string(),
+            origin,
+        };
+        (
+            self.topic_msg_recv_duplicate_counts
+                .get_or_create(&label)
+                .get(),
+            self.topic_msg_recv_duplicate_bytes
+                .get_or_create(&label)
+                .get(),
+        )
     }
 
     pub(crate) fn register_msg_validation(
@@ -799,6 +879,22 @@ pub(crate) enum MessageType {
     Priority,
     /// Non Priority Message.
     NonPriority,
+}
+
+/// How we first came to know a message that we then received a duplicate of.
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug, EncodeLabelValue)]
+pub(crate) enum DuplicateOrigin {
+    /// We published the message ourselves.
+    Published,
+    /// We first received the message from a peer.
+    Received,
+}
+
+/// Label for the duplicate message metrics.
+#[derive(PartialEq, Eq, Hash, EncodeLabelSet, Clone, Debug)]
+struct DuplicateLabel {
+    hash: String,
+    origin: DuplicateOrigin,
 }
 
 /// Label for the mesh inclusion event metrics.
