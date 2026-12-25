@@ -21,10 +21,11 @@ rand = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+libp2p-quic = { workspace = true, features = ["tokio"] }
 libp2p-swarm = { workspace = true, features = ["macros"] }
 libp2p-swarm-test = { path = "../../swarm-test" }
 quickcheck = { workspace = true }
-tokio = {workspace = true, features = ["rt", "macros"]}
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 # Passing arguments to the docsrs builder in order to properly document cfg's.
 # More information: https://docs.rs/about/builds#cross-compiling
