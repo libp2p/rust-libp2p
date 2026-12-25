@@ -1,5 +1,7 @@
 ## 0.19.0
 
+- Record Kademlia `GetRecord` and `GetProviders` request statistics and duration only once per query.
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
