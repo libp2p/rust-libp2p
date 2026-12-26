@@ -593,19 +593,30 @@ fn record_to_proto(record: Record) -> proto::Record {
         key: record.key.to_vec(),
         value: record.value,
         publisher: record.publisher.map(|id| id.to_bytes()).unwrap_or_default(),
-        ttl: record
-            .expires
-            .map(|t| {
-                let now = Instant::now();
-                if t > now {
-                    (t - now).as_secs() as u32
-                } else {
-                    1 // because 0 means "does not expire"
-                }
-            })
-            .unwrap_or(0),
+        ttl: record_ttl_secs(record.expires, Instant::now()),
         time_received: String::new(),
     }
+}
+
+fn record_ttl_secs(expires: Option<Instant>, now: Instant) -> u32 {
+    expires
+        .map(|t| {
+            // Round remaining seconds up and saturate at `u32::MAX` so a record with time
+            // remaining is never encoded as 0 ("does not expire") and long lifetimes do not wrap.
+            if let Some(remaining) = t.checked_duration_since(now) {
+                let secs = remaining.as_secs();
+                if secs >= u32::MAX as u64 {
+                    u32::MAX
+                } else if remaining.subsec_nanos() > 0 {
+                    secs as u32 + 1
+                } else {
+                    (secs as u32).max(1)
+                }
+            } else {
+                1 // because 0 means "does not expire"
+            }
+        })
+        .unwrap_or(0)
 }
 
 /// Creates an `io::Error` with `io::ErrorKind::InvalidData`.
@@ -668,6 +679,75 @@ mod tests {
         let peer = KadPeer::try_from(payload).unwrap();
 
         assert_eq!(peer.multiaddrs, vec![valid_multiaddr])
+    }
+
+    #[test]
+    fn record_ttl_secs_rounding_and_saturation() {
+        let now = Instant::now();
+
+        assert_eq!(record_ttl_secs(None, now), 0);
+        assert_eq!(
+            record_ttl_secs(now.checked_sub(Duration::from_secs(5)), now),
+            1
+        );
+        assert_eq!(record_ttl_secs(Some(now), now), 1);
+        assert_eq!(record_ttl_secs(Some(now + Duration::from_nanos(1)), now), 1);
+        assert_eq!(
+            record_ttl_secs(Some(now + Duration::from_millis(500)), now),
+            1
+        );
+        assert_eq!(record_ttl_secs(Some(now + Duration::from_secs(1)), now), 1);
+        assert_eq!(record_ttl_secs(Some(now + Duration::new(1, 1)), now), 2);
+        assert_eq!(
+            record_ttl_secs(Some(now + Duration::from_millis(1500)), now),
+            2
+        );
+        assert_eq!(
+            record_ttl_secs(Some(now + Duration::new(u32::MAX as u64 - 1, 1)), now),
+            u32::MAX
+        );
+        assert_eq!(
+            record_ttl_secs(Some(now + Duration::from_secs(u32::MAX as u64)), now),
+            u32::MAX
+        );
+        assert_eq!(
+            record_ttl_secs(Some(now + Duration::from_secs(u32::MAX as u64 + 10)), now),
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn record_proto_round_trip_ttl() {
+        let make_record = |expires| Record {
+            key: record::Key::new(&b"k"),
+            value: b"v".to_vec(),
+            publisher: None,
+            expires,
+        };
+
+        // No expiry stays 0 on the wire and decodes back to None.
+        let proto = record_to_proto(make_record(None));
+        assert_eq!(proto.ttl, 0);
+        assert_eq!(record_from_proto(proto).unwrap().expires, None);
+
+        // Sub-second remaining lifetime must never be encoded as 0 ("does not expire").
+        let proto = record_to_proto(make_record(Some(
+            Instant::now() + Duration::from_millis(500),
+        )));
+        assert_eq!(proto.ttl, 1);
+        assert!(record_from_proto(proto).unwrap().expires.is_some());
+
+        // Already-expired record stays encoded as 1.
+        let proto = record_to_proto(make_record(
+            Instant::now().checked_sub(Duration::from_secs(5)),
+        ));
+        assert_eq!(proto.ttl, 1);
+
+        // Lifetimes exceeding u32::MAX seconds saturate instead of wrapping.
+        let proto = record_to_proto(make_record(Some(
+            Instant::now() + Duration::from_secs(u32::MAX as u64 + 10),
+        )));
+        assert_eq!(proto.ttl, u32::MAX);
     }
 
     // // TODO: restore
