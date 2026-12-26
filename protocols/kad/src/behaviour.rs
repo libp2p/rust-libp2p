@@ -2412,6 +2412,12 @@ where
                 }
             }
 
+            HandlerEvent::AddProviderRes { query_id } => {
+                if let Some(query) = self.queries.get_mut(&query_id) {
+                    query.on_success(&source, vec![]);
+                }
+            }
+
             HandlerEvent::AddProvider { key, provider } => {
                 // Only accept a provider record from a legitimate peer.
                 if provider.node_id != source {
@@ -2639,18 +2645,6 @@ where
                     }
                     QueryPoolState::Waiting(Some((query, peer_id))) => {
                         let event = query.info.to_request(query.id());
-                        // TODO: AddProvider requests yield no response, so the query completes
-                        // as soon as all requests have been sent. However, the handler should
-                        // better emit an event when the request has been sent (and report
-                        // an error if sending fails), instead of immediately reporting
-                        // "success" somewhat prematurely here.
-                        if let QueryInfo::AddProvider {
-                            phase: AddProviderPhase::AddProvider { .. },
-                            ..
-                        } = &query.info
-                        {
-                            query.on_success(&peer_id, vec![])
-                        }
 
                         if self.connected_peers.contains(&peer_id) {
                             self.queued_events.push_back(ToSwarm::NotifyHandler {

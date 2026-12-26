@@ -1127,6 +1127,76 @@ fn add_provider() {
     QuickCheck::new().tests(3).quickcheck(prop as fn(_, _))
 }
 
+/// Drops `client` as soon as it reports that `key` is published, `server` must still get the
+/// record.
+fn assert_published_before_reported(
+    mut client: TestSwarm,
+    mut server: TestSwarm,
+    key: record::Key,
+) {
+    Runtime::new().unwrap().block_on(async {
+        let stats = loop {
+            tokio::select! {
+                event = client.select_next_some() => {
+                    if let SwarmEvent::Behaviour(Event::OutboundQueryProgressed {
+                        result: QueryResult::StartProviding(result),
+                        stats,
+                        ..
+                    }) = event
+                    {
+                        result.unwrap();
+                        break stats;
+                    }
+                }
+                _ = server.select_next_some() => {}
+            }
+        };
+        assert_eq!(stats.num_failures(), 0);
+        drop(client);
+
+        while server.behaviour_mut().store.providers(&key).is_empty() {
+            tokio::time::timeout(Duration::from_secs(5), server.select_next_some())
+                .await
+                .expect("server to receive the provider record");
+        }
+    });
+}
+
+#[test]
+fn start_providing_reports_after_peer_has_read_record() {
+    let mut swarms = build_connected_nodes(2, 1).into_iter();
+    let (_, mut client) = swarms.next().unwrap();
+    let (_, server) = swarms.next().unwrap();
+    let key = record::Key::from(random_multihash());
+
+    client.behaviour_mut().start_providing(key.clone()).unwrap();
+
+    assert_published_before_reported(client, server, key);
+}
+
+/// The connection to a peer can close between the lookup and the publication.
+#[test]
+fn add_provider_reaches_peer_without_connection() {
+    let mut swarms = build_connected_nodes(2, 1).into_iter();
+    let (_, mut client) = swarms.next().unwrap();
+    let (_, server) = swarms.next().unwrap();
+    let key = record::Key::from(random_multihash());
+
+    let info = QueryInfo::AddProvider {
+        context: AddProviderContext::Publish,
+        key: key.clone(),
+        phase: AddProviderPhase::AddProvider {
+            provider_id: *client.local_peer_id(),
+            external_addresses: client.external_addresses().cloned().collect(),
+            get_closest_peers_stats: QueryStats::empty(),
+        },
+    };
+    let server_id = *server.local_peer_id();
+    client.behaviour_mut().queries.add_fixed([server_id], info);
+
+    assert_published_before_reported(client, server, key);
+}
+
 /// User code should be able to start queries beyond the internal
 /// query limit for background jobs. Originally this even produced an
 /// arithmetic overflow, see https://github.com/libp2p/rust-libp2p/issues/1290.

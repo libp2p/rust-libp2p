@@ -1,5 +1,9 @@
 ## 0.50.0
 
+- Report the result of `Behaviour::start_providing` once the closest peers have read the provider
+  record, instead of before it is sent. Records for peers without a connection are no longer dropped.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
