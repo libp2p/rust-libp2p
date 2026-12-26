@@ -81,7 +81,7 @@ impl Control {
 pub enum OpenStreamError {
     /// The remote does not support the requested protocol.
     UnsupportedProtocol(StreamProtocol),
-    /// IO Error that occurred during the protocol handshake.
+    /// An I/O error occurred while dialing the peer or negotiating the protocol.
     Io(std::io::Error),
 }
 
