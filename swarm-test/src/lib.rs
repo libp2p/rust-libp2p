@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use futures::{
     FutureExt, StreamExt,
     future::{BoxFuture, Either},
+    stream::FusedStream,
 };
 use libp2p_core::{Multiaddr, multiaddr::Protocol};
 use libp2p_identity::PeerId;
@@ -108,6 +109,9 @@ pub trait SwarmExt {
 /// assign the first variable of the returned tuple value to an array of size 2. This works
 /// especially well if you directly pattern-match on the return value.
 ///
+/// Once a swarm reaches its requested count, any further events it yields while waiting for the
+/// other swarm are dropped without calling [`TryIntoOutput::try_into_output`].
+///
 /// ## Type of event
 ///
 /// This function utilizes the [`TryIntoOutput`] trait.
@@ -122,7 +126,7 @@ pub trait SwarmExt {
 ///
 /// This function is similar to joining two futures with two crucial differences:
 /// 1. As described above, it allows you to obtain more than a single event.
-/// 2. More importantly, it will continue to poll the [`Swarm`]s **even if they already has emitted
+/// 2. More importantly, it will continue to poll the [`Swarm`]s **even if they have already emitted
 ///    all expected events**.
 ///
 /// Especially (2) is crucial for our usage of this function.
@@ -156,15 +160,22 @@ where
     let mut res1 = Vec::<Out1>::with_capacity(NUM_EVENTS_SWARM_1);
     let mut res2 = Vec::<Out2>::with_capacity(NUM_EVENTS_SWARM_2);
 
+    // Keep the round-robin order across events so an always-ready swarm cannot starve the other.
+    let mut events = futures::stream::select(swarm1.map(Either::Left), swarm2.map(Either::Right));
+
     while res1.len() < NUM_EVENTS_SWARM_1 || res2.len() < NUM_EVENTS_SWARM_2 {
-        match futures::future::select(swarm1.next_swarm_event(), swarm2.next_swarm_event()).await {
-            Either::Left((o1, _)) => {
-                if let Ok(o1) = o1.try_into_output() {
+        match next_event(&mut events).await {
+            Either::Left(o1) => {
+                if res1.len() < NUM_EVENTS_SWARM_1
+                    && let Ok(o1) = o1.try_into_output()
+                {
                     res1.push(o1);
                 }
             }
-            Either::Right((o2, _)) => {
-                if let Ok(o2) = o2.try_into_output() {
+            Either::Right(o2) => {
+                if res2.len() < NUM_EVENTS_SWARM_2
+                    && let Ok(o2) = o2.try_into_output()
+                {
                     res2.push(o2);
                 }
             }
@@ -324,19 +335,7 @@ where
     }
 
     async fn next_swarm_event(&mut self) -> SwarmEvent<<Self::NB as NetworkBehaviour>::ToSwarm> {
-        match futures::future::select(
-            futures_timer::Delay::new(Duration::from_secs(10)),
-            self.select_next_some(),
-        )
-        .await
-        {
-            Either::Left(((), _)) => panic!("Swarm did not emit an event within 10s"),
-            Either::Right((event, _)) => {
-                tracing::trace!(?event);
-
-                event
-            }
-        }
+        next_event(self).await
     }
 
     async fn next_behaviour_event(&mut self) -> <Self::NB as NetworkBehaviour>::ToSwarm {
@@ -350,6 +349,26 @@ where
     async fn loop_on_next(mut self) {
         while let Some(event) = self.next().await {
             tracing::trace!(?event);
+        }
+    }
+}
+
+async fn next_event<S>(stream: &mut S) -> S::Item
+where
+    S: FusedStream + Unpin,
+    S::Item: Debug,
+{
+    match futures::future::select(
+        futures_timer::Delay::new(Duration::from_secs(10)),
+        stream.select_next_some(),
+    )
+    .await
+    {
+        Either::Left(((), _)) => panic!("Swarm did not emit an event within 10s"),
+        Either::Right((event, _)) => {
+            tracing::trace!(?event);
+
+            event
         }
     }
 }
@@ -439,5 +458,140 @@ where
             (memory_multiaddr, tcp_multiaddr)
         }
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::{Context, Poll};
+
+    use futures::{Stream, channel::oneshot, stream};
+    use libp2p_core::{
+        Endpoint, Transport as _,
+        transport::{PortUse, dummy::DummyTransport},
+    };
+    use libp2p_swarm::{
+        Config, ConnectionDenied, ConnectionId, FromSwarm, THandler, THandlerInEvent,
+        THandlerOutEvent, ToSwarm, dummy,
+    };
+
+    use super::*;
+
+    #[test]
+    fn drive_caps_collected_events() {
+        let (mut first, mut second) = swarms_with_dependent_events();
+        let events: ([u8; 1], [u8; 2]) = drive(&mut first, &mut second).now_or_never().unwrap();
+        assert_eq!(events, ([1], [3, 4]));
+
+        let (mut first, mut second) = swarms_with_dependent_events();
+        let events: ([u8; 2], [u8; 1]) = drive(&mut second, &mut first).now_or_never().unwrap();
+        assert_eq!(events, ([3, 4], [1]));
+    }
+
+    #[test]
+    fn drive_does_not_starve_the_second_swarm() {
+        // Bound the always-ready stream so a biased poll loop fails instead of hanging.
+        let mut first = swarm_with_events(
+            stream::iter([1, 2]).chain(stream::poll_fn(|_| panic!("second swarm starved"))),
+        );
+        let mut second = swarm_with_events(stream::iter([3, 4]));
+
+        let events: ([u8; 1], [u8; 2]) = drive(&mut first, &mut second).now_or_never().unwrap();
+        assert_eq!(events, ([1], [3, 4]));
+    }
+
+    #[test]
+    fn drive_supports_zero_expected_events() {
+        let (mut first, mut second) = swarms_with_dependent_events();
+        let events: ([u8; 0], [u8; 1]) = drive(&mut first, &mut second).now_or_never().unwrap();
+        assert_eq!(events, ([], [3]));
+
+        let (mut first, mut second) = swarms_with_dependent_events();
+        let events: ([u8; 1], [u8; 0]) = drive(&mut second, &mut first).now_or_never().unwrap();
+        assert_eq!(events, ([3], []));
+    }
+
+    #[test]
+    fn drive_returns_without_polling_for_two_zero_limits() {
+        let mut first = swarm_with_events(stream::poll_fn(|_| panic!("first swarm was polled")));
+        let mut second = swarm_with_events(stream::poll_fn(|_| panic!("second swarm was polled")));
+
+        let events: ([u8; 0], [u8; 0]) = drive(&mut first, &mut second).now_or_never().unwrap();
+        assert_eq!(events, ([], []));
+    }
+
+    fn swarms_with_dependent_events() -> (Swarm<EventSource>, Swarm<EventSource>) {
+        let (ready, wait_for_first) = oneshot::channel();
+
+        // The second swarm can emit events only after the first is polled past its limit.
+        let first = stream::iter([1]).chain(stream::once(async move {
+            ready.send(()).unwrap();
+            2
+        }));
+        let second = stream::once(async move {
+            wait_for_first.await.unwrap();
+            3
+        })
+        .chain(stream::iter([4]));
+
+        (swarm_with_events(first), swarm_with_events(second))
+    }
+
+    fn swarm_with_events(events: impl Stream<Item = u8> + Send + 'static) -> Swarm<EventSource> {
+        Swarm::new(
+            DummyTransport::new().boxed(),
+            EventSource(events.boxed()),
+            PeerId::random(),
+            Config::without_executor(),
+        )
+    }
+
+    struct EventSource(stream::BoxStream<'static, u8>);
+
+    impl NetworkBehaviour for EventSource {
+        type ConnectionHandler = dummy::ConnectionHandler;
+        type ToSwarm = u8;
+
+        fn handle_established_inbound_connection(
+            &mut self,
+            _: ConnectionId,
+            _: PeerId,
+            _: &Multiaddr,
+            _: &Multiaddr,
+        ) -> Result<THandler<Self>, ConnectionDenied> {
+            Ok(dummy::ConnectionHandler)
+        }
+
+        fn handle_established_outbound_connection(
+            &mut self,
+            _: ConnectionId,
+            _: PeerId,
+            _: &Multiaddr,
+            _: Endpoint,
+            _: PortUse,
+        ) -> Result<THandler<Self>, ConnectionDenied> {
+            Ok(dummy::ConnectionHandler)
+        }
+
+        fn on_swarm_event(&mut self, _: FromSwarm) {}
+
+        fn on_connection_handler_event(
+            &mut self,
+            _: PeerId,
+            _: ConnectionId,
+            event: THandlerOutEvent<Self>,
+        ) {
+            match event {}
+        }
+
+        fn poll(
+            &mut self,
+            cx: &mut Context<'_>,
+        ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
+            match self.0.poll_next_unpin(cx) {
+                Poll::Ready(Some(event)) => Poll::Ready(ToSwarm::GenerateEvent(event)),
+                Poll::Ready(None) | Poll::Pending => Poll::Pending,
+            }
+        }
     }
 }
