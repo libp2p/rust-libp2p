@@ -235,6 +235,12 @@ pub enum HandlerEvent {
         query_id: QueryId,
     },
 
+    /// The remote has closed the stream of an `HandlerIn::AddProvider`.
+    AddProviderRes {
+        /// The user data passed to the `AddProvider`.
+        query_id: QueryId,
+    },
+
     /// The peer announced itself as a provider of a key.
     AddProvider {
         /// The key for which the peer is a provider of the associated value.
@@ -370,8 +376,8 @@ pub enum HandlerIn {
 
     /// Indicates that this provider is known for this key.
     ///
-    /// The API of the handler doesn't expose any event that allows you to know whether this
-    /// succeeded.
+    /// There is no response. [`HandlerEvent::AddProviderRes`] reports that the remote closed the
+    /// stream after the message, not whether it stored the provider.
     AddProvider {
         /// Key for which we should add providers.
         key: record::Key,
@@ -579,6 +585,11 @@ impl Handler {
                 stream.close().await?;
 
                 if !has_answer {
+                    // The end of the stream is the only sign that the remote has read the message.
+                    if let Some(message) = stream.next().await {
+                        message?;
+                    }
+
                     return Ok(None);
                 }
 
@@ -716,68 +727,68 @@ impl ConnectionHandler for Handler {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<ConnectionHandlerEvent<Self::OutboundProtocol, (), Self::ToBehaviour>> {
-        loop {
-            match &mut self.protocol_status {
-                Some(status) if !status.reported => {
-                    status.reported = true;
-                    let event = if status.supported {
-                        HandlerEvent::ProtocolConfirmed {
-                            endpoint: self.endpoint.clone(),
-                        }
-                    } else {
-                        HandlerEvent::ProtocolNotSupported {
-                            endpoint: self.endpoint.clone(),
-                        }
-                    };
+        match &mut self.protocol_status {
+            Some(status) if !status.reported => {
+                status.reported = true;
+                let event = if status.supported {
+                    HandlerEvent::ProtocolConfirmed {
+                        endpoint: self.endpoint.clone(),
+                    }
+                } else {
+                    HandlerEvent::ProtocolNotSupported {
+                        endpoint: self.endpoint.clone(),
+                    }
+                };
 
-                    return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(event));
-                }
-                _ => {}
+                return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(event));
             }
-
-            match self.outbound_substreams.poll_unpin(cx) {
-                Poll::Ready((Ok(Ok(Some(response))), query_id)) => {
-                    return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
-                        process_kad_response(response, query_id),
-                    ));
-                }
-                Poll::Ready((Ok(Ok(None)), _)) => {
-                    continue;
-                }
-                Poll::Ready((Ok(Err(e)), query_id)) => {
-                    return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
-                        HandlerEvent::QueryError {
-                            error: HandlerQueryErr::Io(e),
-                            query_id,
-                        },
-                    ));
-                }
-                Poll::Ready((Err(_timeout), query_id)) => {
-                    return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
-                        HandlerEvent::QueryError {
-                            error: HandlerQueryErr::Io(io::ErrorKind::TimedOut.into()),
-                            query_id,
-                        },
-                    ));
-                }
-                Poll::Pending => {}
-            }
-
-            if let Poll::Ready(Some(event)) = self.inbound_substreams.poll_next_unpin(cx) {
-                return Poll::Ready(event);
-            }
-
-            if self.outbound_substreams.len() < MAX_NUM_STREAMS
-                && let Some((msg, id)) = self.pending_messages.pop_front()
-            {
-                self.queue_new_stream(id, msg);
-                return Poll::Ready(ConnectionHandlerEvent::OutboundSubstreamRequest {
-                    protocol: SubstreamProtocol::new(self.protocol_config.clone(), ()),
-                });
-            }
-
-            return Poll::Pending;
+            _ => {}
         }
+
+        match self.outbound_substreams.poll_unpin(cx) {
+            Poll::Ready((Ok(Ok(Some(response))), query_id)) => {
+                return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
+                    process_kad_response(response, query_id),
+                ));
+            }
+            Poll::Ready((Ok(Ok(None)), query_id)) => {
+                return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
+                    HandlerEvent::AddProviderRes { query_id },
+                ));
+            }
+            Poll::Ready((Ok(Err(e)), query_id)) => {
+                return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
+                    HandlerEvent::QueryError {
+                        error: HandlerQueryErr::Io(e),
+                        query_id,
+                    },
+                ));
+            }
+            Poll::Ready((Err(_timeout), query_id)) => {
+                return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(
+                    HandlerEvent::QueryError {
+                        error: HandlerQueryErr::Io(io::ErrorKind::TimedOut.into()),
+                        query_id,
+                    },
+                ));
+            }
+            Poll::Pending => {}
+        }
+
+        if let Poll::Ready(Some(event)) = self.inbound_substreams.poll_next_unpin(cx) {
+            return Poll::Ready(event);
+        }
+
+        if self.outbound_substreams.len() < MAX_NUM_STREAMS
+            && let Some((msg, id)) = self.pending_messages.pop_front()
+        {
+            self.queue_new_stream(id, msg);
+            return Poll::Ready(ConnectionHandlerEvent::OutboundSubstreamRequest {
+                protocol: SubstreamProtocol::new(self.protocol_config.clone(), ()),
+            });
+        }
+
+        Poll::Pending
     }
 
     fn on_connection_event(
