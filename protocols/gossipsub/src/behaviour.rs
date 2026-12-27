@@ -311,6 +311,10 @@ pub struct Behaviour<
     /// the set of [`ConnectionId`]s.
     connected_peers: HashMap<PeerId, PeerDetails>,
 
+    /// The remote IP of each open connection, used to tell whether a peer still has another
+    /// connection from the same IP when one of its connections closes.
+    connection_ips: HashMap<(PeerId, ConnectionId), IpAddr>,
+
     /// A set of all explicit peers. These are peers that remain connected and we unconditionally
     /// forward messages to, outside of the scoring system.
     explicit_peers: HashSet<PeerId>,
@@ -484,6 +488,7 @@ where
             count_received_ihave: HashMap::new(),
             count_sent_iwant: HashMap::new(),
             connected_peers: HashMap::new(),
+            connection_ips: HashMap::new(),
             config,
             subscription_filter,
             data_transform,
@@ -3198,14 +3203,20 @@ where
         &mut self,
         ConnectionEstablished {
             peer_id,
+            connection_id,
             endpoint,
             other_established,
             ..
         }: ConnectionEstablished,
     ) {
+        let ip = get_ip_addr(endpoint.get_remote_address());
+        if let Some(ip) = ip {
+            self.connection_ips.insert((peer_id, connection_id), ip);
+        }
+
         // Add the IP to the peer scoring system
         if let PeerScoreState::Active(peer_score) = &mut self.peer_score {
-            if let Some(ip) = get_ip_addr(endpoint.get_remote_address()) {
+            if let Some(ip) = ip {
                 peer_score.add_ip(&peer_id, ip);
             } else {
                 tracing::trace!(
@@ -3263,10 +3274,23 @@ where
             ..
         }: ConnectionClosed,
     ) {
-        // Remove IP from peer scoring system
+        let ip = self.connection_ips.remove(&(peer_id, connection_id));
+
+        // Remove IP from peer scoring system, unless one of the peer's remaining connections is
+        // from the same IP.
         if let PeerScoreState::Active(peer_score) = &mut self.peer_score {
-            if let Some(ip) = get_ip_addr(endpoint.get_remote_address()) {
-                peer_score.remove_ip(&peer_id, &ip);
+            if let Some(ip) = ip {
+                if remaining_established == 0
+                    || !has_other_connection_from_ip(
+                        &self.connected_peers,
+                        &self.connection_ips,
+                        &peer_id,
+                        connection_id,
+                        &ip,
+                    )
+                {
+                    peer_score.remove_ip(&peer_id, &ip);
+                }
             } else {
                 tracing::trace!(
                     peer=%peer_id,
@@ -3360,15 +3384,29 @@ where
         &mut self,
         AddressChange {
             peer_id,
+            connection_id,
             old: endpoint_old,
             new: endpoint_new,
-            ..
         }: AddressChange,
     ) {
+        let old_ip = self.connection_ips.remove(&(peer_id, connection_id));
+        let new_ip = get_ip_addr(endpoint_new.get_remote_address());
+        if let Some(ip) = new_ip {
+            self.connection_ips.insert((peer_id, connection_id), ip);
+        }
+
         // Exchange IP in peer scoring system
         if let PeerScoreState::Active(peer_score) = &mut self.peer_score {
-            if let Some(ip) = get_ip_addr(endpoint_old.get_remote_address()) {
-                peer_score.remove_ip(&peer_id, &ip);
+            if let Some(ip) = old_ip {
+                if !has_other_connection_from_ip(
+                    &self.connected_peers,
+                    &self.connection_ips,
+                    &peer_id,
+                    connection_id,
+                    &ip,
+                ) {
+                    peer_score.remove_ip(&peer_id, &ip);
+                }
             } else {
                 tracing::trace!(
                     peer=%&peer_id,
@@ -3376,7 +3414,7 @@ where
                     endpoint_old
                 )
             }
-            if let Some(ip) = get_ip_addr(endpoint_new.get_remote_address()) {
+            if let Some(ip) = new_ip {
                 peer_score.add_ip(&peer_id, ip);
             } else {
                 tracing::trace!(
@@ -3395,6 +3433,21 @@ where
             metrics.register_allowed_topics(topics);
         }
     }
+}
+
+/// Whether `peer_id` has an open connection other than `connection_id` from `ip`.
+fn has_other_connection_from_ip(
+    connected_peers: &HashMap<PeerId, PeerDetails>,
+    connection_ips: &HashMap<(PeerId, ConnectionId), IpAddr>,
+    peer_id: &PeerId,
+    connection_id: ConnectionId,
+    ip: &IpAddr,
+) -> bool {
+    connected_peers.get(peer_id).is_some_and(|peer| {
+        peer.connections
+            .iter()
+            .any(|id| *id != connection_id && connection_ips.get(&(*peer_id, *id)) == Some(ip))
+    })
 }
 
 fn get_ip_addr(addr: &Multiaddr) -> Option<IpAddr> {
