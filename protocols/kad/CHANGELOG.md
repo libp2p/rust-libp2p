@@ -1,5 +1,8 @@
 ## 0.50.0
 
+- Keep a peer's routing table addresses unique when `Addresses::replace` targets an existing address.
+  See [PR 6937](https://github.com/libp2p/rust-libp2p/pull/6937).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
