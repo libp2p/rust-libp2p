@@ -98,15 +98,25 @@ impl Addresses {
 
     /// Replaces an old address with a new address.
     ///
-    /// Returns true if the previous address was found and replaced with a clone
-    /// of the new address, returns false otherwise.
+    /// If the new address is already present and differs from the old one,
+    /// only the old address is removed.
+    ///
+    /// Returns true if the old address was found, false otherwise.
     pub fn replace(&mut self, old: &Multiaddr, new: &Multiaddr) -> bool {
-        if let Some(a) = self.addrs.iter_mut().find(|a| *a == old) {
-            *a = new.clone();
+        let Some(pos) = self.addrs.iter().position(|a| a == old) else {
+            return false;
+        };
+
+        if old == new {
             return true;
         }
 
-        false
+        if self.addrs.contains(new) {
+            self.addrs.remove(pos);
+        } else {
+            self.addrs[pos] = new.clone();
+        }
+        true
     }
 }
 
@@ -174,6 +184,43 @@ mod tests {
             vec![tcp_addr(4321)],
             "`Addresses to no longer contain address was present and then removed`"
         );
+    }
+
+    #[test]
+    fn replacing_with_an_existing_address_keeps_only_one_copy() {
+        let old = tcp_addr(1234);
+        let new = tcp_addr(4321);
+        let mut addresses = make_addresses([old.clone(), new.clone()]);
+
+        assert!(addresses.replace(&old, &new));
+        assert_eq!(addresses.remove(&new), Err(()));
+        assert_eq!(addresses.into_vec(), vec![new]);
+    }
+
+    #[test]
+    fn replacing_an_address_with_itself_keeps_it() {
+        let addr = tcp_addr(1234);
+        let mut addresses = Addresses::new(addr.clone());
+
+        assert!(addresses.replace(&addr, &addr));
+        assert_eq!(addresses.into_vec(), vec![addr]);
+    }
+
+    #[test]
+    fn replacing_a_missing_address_leaves_the_list_unchanged() {
+        let addr = tcp_addr(1234);
+        let mut addresses = Addresses::new(addr.clone());
+
+        assert!(!addresses.replace(&tcp_addr(4321), &addr));
+        assert_eq!(addresses.into_vec(), vec![addr]);
+    }
+
+    #[test]
+    fn replacing_with_a_new_address_preserves_its_position() {
+        let mut addresses = make_addresses([tcp_addr(1234), tcp_addr(4321)]);
+
+        assert!(addresses.replace(&tcp_addr(1234), &tcp_addr(5678)));
+        assert_eq!(addresses.into_vec(), vec![tcp_addr(5678), tcp_addr(4321)]);
     }
 
     /// Helper function to easily initialize Addresses struct with multiple addresses.
