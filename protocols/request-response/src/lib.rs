@@ -734,6 +734,24 @@ where
         }
     }
 
+    /// Creates the handler for a new connection to `peer`.
+    ///
+    /// Queued requests stay in the behaviour until `ConnectionEstablished`, as the connection may
+    /// still be denied. The handler is only told how many to expect, so that the connection isn't
+    /// closed as idle before they arrive.
+    fn new_handler(&self, peer: &PeerId) -> Handler<TCodec> {
+        Handler::new(
+            self.inbound_protocols.clone(),
+            self.codec.clone(),
+            self.config.request_timeout,
+            self.next_inbound_request_id.clone(),
+            self.config.max_concurrent_streams,
+            self.pending_outbound_requests
+                .get(peer)
+                .map_or(0, |requests| requests.len()),
+        )
+    }
+
     /// Records the connection and flushes its queued requests. Runs on `ConnectionEstablished`.
     fn on_connection_established(&mut self, established: ConnectionEstablished) {
         let ConnectionEstablished {
@@ -776,19 +794,11 @@ where
     fn handle_established_inbound_connection(
         &mut self,
         _: ConnectionId,
-        _: PeerId,
+        peer: PeerId,
         _: &Multiaddr,
         _: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        let handler = Handler::new(
-            self.inbound_protocols.clone(),
-            self.codec.clone(),
-            self.config.request_timeout,
-            self.next_inbound_request_id.clone(),
-            self.config.max_concurrent_streams,
-        );
-
-        Ok(handler)
+        Ok(self.new_handler(&peer))
     }
 
     fn handle_pending_outbound_connection(
@@ -816,20 +826,12 @@ where
     fn handle_established_outbound_connection(
         &mut self,
         _: ConnectionId,
-        _: PeerId,
+        peer: PeerId,
         _: &Multiaddr,
         _: Endpoint,
         _: PortUse,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        let handler = Handler::new(
-            self.inbound_protocols.clone(),
-            self.codec.clone(),
-            self.config.request_timeout,
-            self.next_inbound_request_id.clone(),
-            self.config.max_concurrent_streams,
-        );
-
-        Ok(handler)
+        Ok(self.new_handler(&peer))
     }
 
     fn on_swarm_event(&mut self, event: FromSwarm) {

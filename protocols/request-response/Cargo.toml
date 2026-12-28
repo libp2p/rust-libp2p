@@ -32,7 +32,9 @@ anyhow = "1.0"
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
 tokio-util = { workspace = true, features = ["compat"] }
 rand = { workspace = true }
+libp2p-plaintext = { workspace = true }
 libp2p-swarm-test = { path = "../../swarm-test" }
+libp2p-yamux = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
 tracing-test = { workspace = true }
 

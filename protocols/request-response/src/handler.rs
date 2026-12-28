@@ -65,6 +65,14 @@ where
     pending_outbound: VecDeque<OutboundMessage<TCodec>>,
 
     requested_outbound: VecDeque<OutboundMessage<TCodec>>,
+
+    /// How many of the requests that were queued before this connection was established have yet
+    /// to arrive from the behaviour.
+    ///
+    /// Keeps a new connection alive until all of them have arrived. Requests sent later are not
+    /// counted: the streams opened for them keep the connection alive.
+    initial_requests_remaining: usize,
+
     /// A channel for receiving inbound requests.
     inbound_receiver: mpsc::Receiver<(
         InboundRequestId,
@@ -99,6 +107,7 @@ where
         substream_timeout: Duration,
         inbound_request_id: Arc<AtomicU64>,
         max_concurrent_streams: usize,
+        initial_requests_remaining: usize,
     ) -> Self {
         let (inbound_sender, inbound_receiver) = mpsc::channel(0);
         Self {
@@ -106,6 +115,7 @@ where
             codec,
             pending_outbound: VecDeque::new(),
             requested_outbound: Default::default(),
+            initial_requests_remaining,
             inbound_receiver,
             inbound_sender,
             pending_events: VecDeque::new(),
@@ -383,7 +393,12 @@ where
     }
 
     fn on_behaviour_event(&mut self, request: Self::FromBehaviour) {
+        self.initial_requests_remaining = self.initial_requests_remaining.saturating_sub(1);
         self.pending_outbound.push_back(request);
+    }
+
+    fn connection_keep_alive(&self) -> bool {
+        self.initial_requests_remaining > 0
     }
 
     #[tracing::instrument(level = "trace", name = "ConnectionHandler::poll", skip(self, cx))]
