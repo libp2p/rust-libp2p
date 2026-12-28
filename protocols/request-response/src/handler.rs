@@ -46,8 +46,8 @@ pub use protocol::ProtocolSupport;
 use smallvec::SmallVec;
 
 use crate::{
-    EMPTY_QUEUE_SHRINK_THRESHOLD, InboundRequestId, OutboundRequestId, QueuedRequests,
-    codec::Codec, handler::protocol::Protocol,
+    EMPTY_QUEUE_SHRINK_THRESHOLD, InboundRequestId, OutboundRequestId, codec::Codec,
+    handler::protocol::Protocol,
 };
 
 /// A connection handler for a request response [`Behaviour`](super::Behaviour) protocol.
@@ -65,13 +65,6 @@ where
     pending_outbound: VecDeque<OutboundMessage<TCodec>>,
 
     requested_outbound: VecDeque<OutboundMessage<TCodec>>,
-
-    /// Receives the requests that were queued before this connection was established.
-    ///
-    /// The behaviour sends them once the swarm has committed to the connection. Until then, the
-    /// connection is kept alive. `None` if there are none or they have already arrived.
-    queued_requests: Option<oneshot::Receiver<QueuedRequests<TCodec>>>,
-
     /// A channel for receiving inbound requests.
     inbound_receiver: mpsc::Receiver<(
         InboundRequestId,
@@ -106,7 +99,6 @@ where
         substream_timeout: Duration,
         inbound_request_id: Arc<AtomicU64>,
         max_concurrent_streams: usize,
-        queued_requests: Option<oneshot::Receiver<QueuedRequests<TCodec>>>,
     ) -> Self {
         let (inbound_sender, inbound_receiver) = mpsc::channel(0);
         Self {
@@ -114,7 +106,6 @@ where
             codec,
             pending_outbound: VecDeque::new(),
             requested_outbound: Default::default(),
-            queued_requests,
             inbound_receiver,
             inbound_sender,
             pending_events: VecDeque::new(),
@@ -395,10 +386,6 @@ where
         self.pending_outbound.push_back(request);
     }
 
-    fn connection_keep_alive(&self) -> bool {
-        self.queued_requests.is_some()
-    }
-
     #[tracing::instrument(level = "trace", name = "ConnectionHandler::poll", skip(self, cx))]
     fn poll(
         &mut self,
@@ -453,18 +440,6 @@ where
                 request: rq,
                 sender: rs_sender,
             }));
-        }
-
-        // Check for requests that were queued before the connection was established.
-        if let Some(receiver) = self.queued_requests.as_mut()
-            && let Poll::Ready(result) = receiver.poll_unpin(cx)
-        {
-            self.queued_requests = None;
-
-            // They are older than any request received via `on_behaviour_event`.
-            for request in result.into_iter().flatten().rev() {
-                self.pending_outbound.push_front(request);
-            }
         }
 
         // Emit outbound requests.

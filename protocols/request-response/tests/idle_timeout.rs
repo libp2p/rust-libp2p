@@ -21,28 +21,14 @@
 //! Tests that requests queued for a not yet connected peer are sent before the new connection can
 //! be closed as idle, by either side.
 
-use std::{
-    future::Future,
-    io,
-    pin::Pin,
-    task::{Context, Poll},
-    time::Duration,
-};
+use std::{future::Future, io, pin::Pin, task::Context, time::Duration};
 
 use futures::prelude::*;
-use libp2p_core::{
-    ConnectedPoint, Endpoint, Transport as _,
-    transport::{MemoryTransport, PortUse},
-    upgrade::Version,
-};
+use libp2p_core::{Transport as _, transport::MemoryTransport, upgrade::Version};
 use libp2p_identity::{Keypair, PeerId};
 use libp2p_request_response as request_response;
 use libp2p_request_response::{Codec, Message, ProtocolSupport};
-use libp2p_swarm::{
-    ConnectionHandler, ConnectionHandlerEvent, ConnectionId, NetworkBehaviour, StreamProtocol,
-    Swarm, SwarmEvent,
-    behaviour::{ConnectionEstablished, FromSwarm},
-};
+use libp2p_swarm::{StreamProtocol, Swarm, SwarmEvent};
 use libp2p_swarm_test::SwarmExt;
 
 #[derive(Clone, Default)]
@@ -202,102 +188,4 @@ async fn queued_request_is_sent_without_polling_the_swarm() {
         .await
         .expect("the request to be sent without polling the swarm")
         .unwrap();
-}
-
-fn establish_outbound(
-    behaviour: &mut request_response::Behaviour<UnitCodec>,
-    connection_id: ConnectionId,
-    peer: PeerId,
-) -> <request_response::Behaviour<UnitCodec> as NetworkBehaviour>::ConnectionHandler {
-    behaviour
-        .handle_established_outbound_connection(
-            connection_id,
-            peer,
-            &"/memory/1".parse().unwrap(),
-            Endpoint::Dialer,
-            PortUse::Reuse,
-        )
-        .unwrap()
-}
-
-fn on_connection_established(
-    behaviour: &mut request_response::Behaviour<UnitCodec>,
-    connection_id: ConnectionId,
-    peer: PeerId,
-) {
-    behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
-        peer_id: peer,
-        connection_id,
-        endpoint: &ConnectedPoint::Dialer {
-            address: "/memory/1".parse().unwrap(),
-            role_override: Endpoint::Dialer,
-            port_use: PortUse::Reuse,
-        },
-        failed_addresses: &[],
-        other_established: 0,
-    }));
-}
-
-/// Returns how many outbound streams the handler requests until it is pending.
-fn num_requested_streams(handler: &mut impl ConnectionHandler) -> usize {
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
-    let mut num = 0;
-    while let Poll::Ready(event) = handler.poll(&mut cx) {
-        assert!(matches!(
-            event,
-            ConnectionHandlerEvent::OutboundSubstreamRequest { .. }
-        ));
-        num += 1;
-    }
-    num
-}
-
-/// The handler must keep the connection alive until it has received the queued requests, and must
-/// receive all of them at once.
-#[test]
-fn handler_keeps_connection_alive_until_queued_requests_arrive() {
-    const NUM_REQUESTS: usize = 3;
-
-    let mut behaviour = behaviour();
-    let peer = PeerId::random();
-    let connection_id = ConnectionId::new_unchecked(1);
-
-    for _ in 0..NUM_REQUESTS {
-        behaviour.send_request(&peer, ());
-    }
-
-    let mut handler = establish_outbound(&mut behaviour, connection_id, peer);
-    assert_eq!(num_requested_streams(&mut handler), 0);
-    assert!(handler.connection_keep_alive());
-
-    on_connection_established(&mut behaviour, connection_id, peer);
-    assert_eq!(num_requested_streams(&mut handler), NUM_REQUESTS);
-    assert!(!handler.connection_keep_alive());
-
-    // A connection without queued requests is not kept alive.
-    let handler = establish_outbound(&mut behaviour, ConnectionId::new_unchecked(2), peer);
-    assert!(!handler.connection_keep_alive());
-}
-
-/// A denied connection must not take the queued requests with it.
-#[test]
-fn queued_requests_survive_denied_connection() {
-    let mut behaviour = behaviour();
-    let peer = PeerId::random();
-    let request_id = behaviour.send_request(&peer, ());
-
-    // Denied by a sibling behaviour: the handler is dropped, `ConnectionEstablished` never follows.
-    drop(establish_outbound(
-        &mut behaviour,
-        ConnectionId::new_unchecked(1),
-        peer,
-    ));
-    assert!(behaviour.is_pending_outbound(&peer, &request_id));
-
-    let connection_id = ConnectionId::new_unchecked(2);
-    let mut handler = establish_outbound(&mut behaviour, connection_id, peer);
-    on_connection_established(&mut behaviour, connection_id, peer);
-    assert_eq!(num_requested_streams(&mut handler), 1);
-    assert!(behaviour.is_pending_outbound(&peer, &request_id));
 }
