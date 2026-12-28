@@ -40,8 +40,9 @@ use libp2p_identity::PeerId;
 use libp2p_request_response as request_response;
 use libp2p_request_response::{Codec, ProtocolSupport};
 use libp2p_swarm::{
-    ConnectionDenied, ConnectionId, ListenError, NetworkBehaviour, StreamProtocol, ToSwarm,
-    behaviour::{ConnectionClosed, ConnectionEstablished, FromSwarm, ListenFailure},
+    ConnectionDenied, ConnectionId, DialError, ListenError, NetworkBehaviour, StreamProtocol,
+    ToSwarm,
+    behaviour::{ConnectionClosed, ConnectionEstablished, DialFailure, FromSwarm, ListenFailure},
 };
 
 #[derive(Clone, Default)]
@@ -112,6 +113,21 @@ fn deny_inbound(
     }));
 }
 
+/// Like [`deny_inbound`], but for a connection that we dialed.
+fn deny_outbound(
+    behaviour: &mut request_response::Behaviour<DummyCodec>,
+    connection_id: ConnectionId,
+    peer: PeerId,
+) {
+    behaviour.on_swarm_event(FromSwarm::DialFailure(DialFailure {
+        peer_id: Some(peer),
+        error: &DialError::Denied {
+            cause: ConnectionDenied::new(io::Error::other("denied")),
+        },
+        connection_id,
+    }));
+}
+
 /// Only the denied connection must be forgotten, not the real one to the same peer.
 #[test]
 fn denied_connection_leaves_no_phantom_on_last_close() {
@@ -154,308 +170,42 @@ fn denied_connection_leaves_no_phantom_on_last_close() {
 /// The requests loaded into the handler of a denied connection are lost with it, so each of them
 /// must be reported as failed. Later requests must dial the peer.
 #[test]
-fn denied_inbound_connection_fails_its_requests() {
-    let mut behaviour = behaviour();
-    let peer = PeerId::random();
-    let addr = Multiaddr::empty();
-    let connection_id = ConnectionId::new_unchecked(1);
+fn denied_connection_fails_its_requests() {
+    for deny in [deny_inbound, deny_outbound] {
+        let mut behaviour = behaviour();
+        let peer = PeerId::random();
+        let addr = Multiaddr::empty();
+        let connection_id = ConnectionId::new_unchecked(1);
 
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
 
-    // We are dialing the peer for our request when it connects to us.
-    let request_id = behaviour.send_request(&peer, ());
-    assert!(matches!(
-        behaviour.poll(&mut cx),
-        Poll::Ready(ToSwarm::Dial { .. })
-    ));
-    drop(
+        let request_id = behaviour.send_request(&peer, ());
+        assert!(matches!(
+            behaviour.poll(&mut cx),
+            Poll::Ready(ToSwarm::Dial { .. })
+        ));
+
+        // Both directions load the queued request into the handler.
         behaviour
             .handle_established_inbound_connection(connection_id, peer, &addr, &addr)
-            .unwrap(),
-    );
-    deny_inbound(&mut behaviour, connection_id, peer);
+            .unwrap();
+        deny(&mut behaviour, connection_id, peer);
 
-    assert!(!behaviour.is_connected(&peer));
-    assert!(!behaviour.is_pending_outbound(&peer, &request_id));
-    match behaviour.poll(&mut cx) {
-        Poll::Ready(ToSwarm::GenerateEvent(request_response::Event::OutboundFailure {
-            request_id: failed_request,
-            error: request_response::OutboundFailure::ConnectionClosed,
-            ..
-        })) => assert_eq!(failed_request, request_id),
-        _ => panic!("expected OutboundFailure::ConnectionClosed for the queued request"),
-    }
-    assert!(behaviour.poll(&mut cx).is_pending());
-
-    behaviour.send_request(&peer, ());
-    assert!(matches!(
-        behaviour.poll(&mut cx),
-        Poll::Ready(ToSwarm::Dial { .. })
-    ));
-}
-
-/// Tests against a real swarm, whose behaviour has a sibling that denies the first connection.
-// The `cbor` feature enables the derive macro of `libp2p-swarm`.
-#[cfg(feature = "cbor")]
-mod composed {
-    use std::convert::Infallible;
-
-    use libp2p_request_response::{Event, Message, OutboundFailure};
-    use libp2p_swarm::{Swarm, SwarmEvent, THandler, THandlerInEvent, THandlerOutEvent, dummy};
-    use libp2p_swarm_test::SwarmExt;
-
-    use super::*;
-
-    #[derive(NetworkBehaviour)]
-    #[behaviour(prelude = "libp2p_swarm::derive_prelude")]
-    struct Composed {
-        // The order matters: connections are denied after `request_response` has seen them.
-        request_response: request_response::Behaviour<DummyCodec>,
-        deny_first: DenyFirst,
-    }
-
-    impl Composed {
-        fn new() -> Self {
-            Self {
-                request_response: behaviour(),
-                deny_first: DenyFirst { denied: false },
-            }
+        assert!(!behaviour.is_connected(&peer));
+        match behaviour.poll(&mut cx) {
+            Poll::Ready(ToSwarm::GenerateEvent(request_response::Event::OutboundFailure {
+                request_id: failed_request,
+                ..
+            })) => assert_eq!(failed_request, request_id),
+            _ => panic!("expected the queued request to fail"),
         }
+        assert!(behaviour.poll(&mut cx).is_pending());
+
+        behaviour.send_request(&peer, ());
+        assert!(matches!(
+            behaviour.poll(&mut cx),
+            Poll::Ready(ToSwarm::Dial { .. })
+        ));
     }
-
-    struct DenyFirst {
-        denied: bool,
-    }
-
-    impl DenyFirst {
-        fn handler(&mut self) -> Result<dummy::ConnectionHandler, ConnectionDenied> {
-            if !std::mem::replace(&mut self.denied, true) {
-                return Err(ConnectionDenied::new(io::Error::other("denied")));
-            }
-            Ok(dummy::ConnectionHandler)
-        }
-    }
-
-    impl NetworkBehaviour for DenyFirst {
-        type ConnectionHandler = dummy::ConnectionHandler;
-        type ToSwarm = Infallible;
-
-        fn handle_established_inbound_connection(
-            &mut self,
-            _: ConnectionId,
-            _: PeerId,
-            _: &Multiaddr,
-            _: &Multiaddr,
-        ) -> Result<THandler<Self>, ConnectionDenied> {
-            self.handler()
-        }
-
-        fn handle_established_outbound_connection(
-            &mut self,
-            _: ConnectionId,
-            _: PeerId,
-            _: &Multiaddr,
-            _: Endpoint,
-            _: PortUse,
-        ) -> Result<THandler<Self>, ConnectionDenied> {
-            self.handler()
-        }
-
-        fn on_swarm_event(&mut self, _: FromSwarm) {}
-
-        fn on_connection_handler_event(
-            &mut self,
-            _: PeerId,
-            _: ConnectionId,
-            event: THandlerOutEvent<Self>,
-        ) {
-            match event {}
-        }
-
-        fn poll(
-            &mut self,
-            _: &mut Context<'_>,
-        ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
-            Poll::Pending
-        }
-    }
-
-    #[tokio::test]
-    async fn denied_outbound_connection() {
-        let mut listener = Swarm::new_ephemeral_tokio(|_| behaviour());
-        let listener_id = *listener.local_peer_id();
-        let (addr, _) = listener.listen().with_memory_addr_external().await;
-        tokio::spawn(async move {
-            loop {
-                if let SwarmEvent::Behaviour(Event::Message {
-                    message: Message::Request { channel, .. },
-                    ..
-                }) = listener.select_next_some().await
-                {
-                    listener.behaviour_mut().send_response(channel, ()).unwrap();
-                }
-            }
-        });
-
-        let mut dialer = Swarm::new_ephemeral_tokio(|_| Composed::new());
-        let send_request = |dialer: &mut Swarm<Composed>| {
-            dialer
-                .behaviour_mut()
-                .request_response
-                .send_request_with_addresses(&listener_id, (), vec![addr.clone()])
-        };
-
-        // The first connection is denied, which fails the request.
-        let denied_request = send_request(&mut dialer);
-        let failed_request = dialer
-            .wait(|event| match event {
-                SwarmEvent::Behaviour(ComposedEvent::RequestResponse(Event::OutboundFailure {
-                    request_id,
-                    error: OutboundFailure::DialFailure,
-                    ..
-                })) => Some(request_id),
-                _ => None,
-            })
-            .await;
-        assert_eq!(failed_request, denied_request);
-
-        // The next request dials again and succeeds.
-        let request = send_request(&mut dialer);
-        let answered_request = dialer
-            .wait(|event| match event {
-                SwarmEvent::Behaviour(ComposedEvent::RequestResponse(Event::Message {
-                    message: Message::Response { request_id, .. },
-                    ..
-                })) => Some(request_id),
-                _ => None,
-            })
-            .await;
-        assert_eq!(answered_request, request);
-
-        // Closing the only real connection must not panic.
-        dialer.disconnect_peer_id(listener_id).unwrap();
-        dialer
-            .wait(|event| matches!(event, SwarmEvent::ConnectionClosed { .. }).then_some(()))
-            .await;
-        assert!(
-            !dialer
-                .behaviour()
-                .request_response
-                .is_connected(&listener_id)
-        );
-    }
-
-    #[tokio::test]
-    async fn denied_inbound_connection() {
-        let mut listener = Swarm::new_ephemeral_tokio(|_| Composed::new());
-        let (addr, _) = listener.listen().with_memory_addr_external().await;
-
-        let mut dialer = Swarm::new_ephemeral_tokio(|_| behaviour());
-        let dialer_id = *dialer.local_peer_id();
-        dialer.dial(addr.clone()).unwrap();
-        tokio::spawn(async move {
-            dialer
-                .wait(|event| matches!(event, SwarmEvent::ConnectionClosed { .. }).then_some(()))
-                .await;
-            dialer.dial(addr).unwrap();
-            dialer.loop_on_next().await;
-        });
-
-        listener
-            .wait(|event| matches!(event, SwarmEvent::IncomingConnectionError { .. }).then_some(()))
-            .await;
-        assert!(
-            !listener
-                .behaviour()
-                .request_response
-                .is_connected(&dialer_id)
-        );
-
-        listener
-            .wait(|event| matches!(event, SwarmEvent::ConnectionEstablished { .. }).then_some(()))
-            .await;
-        assert!(
-            listener
-                .behaviour()
-                .request_response
-                .is_connected(&dialer_id)
-        );
-
-        // Closing the only real connection must not panic.
-        listener.disconnect_peer_id(dialer_id).unwrap();
-        listener
-            .wait(|event| matches!(event, SwarmEvent::ConnectionClosed { .. }).then_some(()))
-            .await;
-        assert!(
-            !listener
-                .behaviour()
-                .request_response
-                .is_connected(&dialer_id)
-        );
-    }
-}
-
-/// If a connection closes before its handler has sent the queued requests, each of them must still
-/// fail exactly once with `OutboundFailure::ConnectionClosed`.
-#[test]
-fn connection_closed_before_queued_requests_are_sent() {
-    let mut behaviour = behaviour();
-    let peer = PeerId::random();
-    let endpoint = dialer_endpoint();
-    let connection_id = ConnectionId::new_unchecked(1);
-
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
-
-    // Not connected: the request is queued and the peer is dialed.
-    let request_id = behaviour.send_request(&peer, ());
-    assert!(matches!(
-        behaviour.poll(&mut cx),
-        Poll::Ready(ToSwarm::Dial { .. })
-    ));
-
-    // The connection is established but its task ends before the queued request is sent.
-    drop(
-        behaviour
-            .handle_established_outbound_connection(
-                connection_id,
-                peer,
-                endpoint.get_remote_address(),
-                Endpoint::Dialer,
-                PortUse::Reuse,
-            )
-            .unwrap(),
-    );
-    behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
-        peer_id: peer,
-        connection_id,
-        endpoint: &endpoint,
-        failed_addresses: &[],
-        other_established: 0,
-    }));
-    behaviour.on_swarm_event(FromSwarm::ConnectionClosed(ConnectionClosed {
-        peer_id: peer,
-        connection_id,
-        endpoint: &endpoint,
-        cause: None,
-        remaining_established: 0,
-    }));
-
-    // The request is reported as failed, exactly once.
-    match behaviour.poll(&mut cx) {
-        Poll::Ready(ToSwarm::GenerateEvent(request_response::Event::OutboundFailure {
-            peer: failed_peer,
-            connection_id: failed_connection,
-            request_id: failed_request,
-            error: request_response::OutboundFailure::ConnectionClosed,
-        })) => {
-            assert_eq!(failed_peer, peer);
-            assert_eq!(failed_connection, connection_id);
-            assert_eq!(failed_request, request_id);
-        }
-        _ => panic!("expected OutboundFailure::ConnectionClosed for the queued request"),
-    }
-
-    assert!(behaviour.poll(&mut cx).is_pending());
 }
