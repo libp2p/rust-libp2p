@@ -74,6 +74,10 @@ pub struct GenTransport<P: Provider> {
     handshake_timeout: Duration,
     /// Whether draft-29 is supported for dialing and listening.
     support_draft_29: bool,
+    /// Receive buffer size (`SO_RCVBUF`) in bytes for UDP sockets created by the transport.
+    socket_recv_buffer_size: Option<usize>,
+    /// Send buffer size (`SO_SNDBUF`) in bytes for UDP sockets created by the transport.
+    socket_send_buffer_size: Option<usize>,
     /// Streams of active [`Listener`]s.
     listeners: SelectAll<Listener<P>>,
     /// Dialer for each socket family if no matching listener exists.
@@ -90,6 +94,8 @@ impl<P: Provider> GenTransport<P> {
     pub fn new(config: Config) -> Self {
         let handshake_timeout = config.handshake_timeout;
         let support_draft_29 = config.support_draft_29;
+        let socket_recv_buffer_size = config.socket_recv_buffer_size;
+        let socket_send_buffer_size = config.socket_send_buffer_size;
         let quinn_config = config.into();
         Self {
             listeners: SelectAll::new(),
@@ -98,6 +104,8 @@ impl<P: Provider> GenTransport<P> {
             dialer: HashMap::new(),
             waker: None,
             support_draft_29,
+            socket_recv_buffer_size,
+            socket_send_buffer_size,
             hole_punch_attempts: Default::default(),
         }
     }
@@ -180,14 +188,39 @@ impl<P: Provider> GenTransport<P> {
         }
     }
 
-    fn create_socket(&self, socket_addr: SocketAddr) -> io::Result<UdpSocket> {
+    fn create_socket(&self, socket_addr: SocketAddr, only_v6: bool) -> io::Result<UdpSocket> {
+        if let Some(size) = self.socket_recv_buffer_size {
+            validate_socket_buffer_size("receive", size)?;
+        }
+        if let Some(size) = self.socket_send_buffer_size {
+            validate_socket_buffer_size("send", size)?;
+        }
+
         let socket = Socket::new(
             Domain::for_address(socket_addr),
             Type::DGRAM,
             Some(socket2::Protocol::UDP),
         )?;
-        if socket_addr.is_ipv6() {
+        if only_v6 && socket_addr.is_ipv6() {
             socket.set_only_v6(true)?;
+        }
+        if let Some(size) = self.socket_recv_buffer_size {
+            configure_socket_buffer(
+                &socket,
+                "receive",
+                size,
+                Socket::set_recv_buffer_size,
+                Socket::recv_buffer_size,
+            )?;
+        }
+        if let Some(size) = self.socket_send_buffer_size {
+            configure_socket_buffer(
+                &socket,
+                "send",
+                size,
+                Socket::set_send_buffer_size,
+                Socket::send_buffer_size,
+            )?;
         }
 
         socket.bind(&socket_addr.into())?;
@@ -204,7 +237,7 @@ impl<P: Provider> GenTransport<P> {
             SocketFamily::Ipv4 => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
             SocketFamily::Ipv6 => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
         };
-        let socket = UdpSocket::bind(listen_socket_addr)?;
+        let socket = self.create_socket(listen_socket_addr, false)?;
         let endpoint_config = self.quinn_config.endpoint_config.clone();
         let endpoint = Self::new_endpoint(endpoint_config, None, socket)?;
         Ok(endpoint)
@@ -225,7 +258,9 @@ impl<P: Provider> Transport for GenTransport<P> {
         let (socket_addr, version, _peer_id) = self.remote_multiaddr_to_socketaddr(addr, false)?;
         let endpoint_config = self.quinn_config.endpoint_config.clone();
         let server_config = self.quinn_config.server_config.clone();
-        let socket = self.create_socket(socket_addr).map_err(Self::Error::from)?;
+        let socket = self
+            .create_socket(socket_addr, true)
+            .map_err(Self::Error::from)?;
 
         let socket_c = socket.try_clone().map_err(Self::Error::from)?;
         let endpoint = Self::new_endpoint(endpoint_config, Some(server_config), socket)?;
@@ -723,6 +758,54 @@ fn multiaddr_to_socketaddr(
     }
 }
 
+/// Validates that a requested socket buffer size fits in `c_int` before passing to `socket2`.
+fn validate_socket_buffer_size(direction: &str, size: usize) -> io::Result<()> {
+    if std::ffi::c_int::try_from(size).is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("socket {direction} buffer size {size} exceeds maximum supported value"),
+        ));
+    }
+    Ok(())
+}
+
+/// Applies `SO_RCVBUF` or `SO_SNDBUF` to `socket` and logs a warning if the OS granted less.
+fn configure_socket_buffer(
+    socket: &Socket,
+    direction: &str,
+    size: usize,
+    set: fn(&Socket, usize) -> io::Result<()>,
+    get: fn(&Socket) -> io::Result<usize>,
+) -> io::Result<()> {
+    set(socket, size)?;
+    match get(socket) {
+        Ok(actual) => {
+            // Linux and Android double SO_RCVBUF/SO_SNDBUF for kernel bookkeeping overhead and
+            // return the doubled value from getsockopt.
+            let effective = if cfg!(any(target_os = "linux", target_os = "android")) {
+                actual / 2
+            } else {
+                actual
+            };
+            if effective < size {
+                tracing::warn!(
+                    requested = size,
+                    actual = effective,
+                    "UDP socket {direction} buffer size smaller than requested; \
+                     consider raising the OS socket buffer limit"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "Failed to read back UDP socket {direction} buffer size"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Turns an IP address and port into the corresponding QUIC multiaddr.
 fn socketaddr_to_multiaddr(socket_addr: &SocketAddr, version: ProtocolVersion) -> Multiaddr {
     let quic_proto = match version {
@@ -949,5 +1032,144 @@ mod tests {
                 format!("/ip6/::/udp/{port}/quic-v1").parse().unwrap(),
             )
             .unwrap();
+    }
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn test_socket_buffer_sizes() {
+        // Distinct from OS defaults (Linux 212_992, Windows 65_536, macOS) while well below
+        // default OS caps.
+        const REQUESTED: usize = 123_456;
+        const KERNEL_FACTOR: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+            2
+        } else {
+            1
+        };
+        const EXPECTED: usize = REQUESTED * KERNEL_FACTOR;
+
+        let keypair = libp2p_identity::Keypair::generate_ed25519();
+
+        // Confirm default-config sockets do not already have EXPECTED, so the assertions below
+        // prove the options actually took effect.
+        let default_transport = crate::tokio::Transport::new(Config::new(&keypair));
+        let default_sock = default_transport
+            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), true)
+            .unwrap();
+        let default_ref = socket2::SockRef::from(&default_sock);
+        assert_ne!(default_ref.recv_buffer_size().unwrap(), EXPECTED);
+        assert_ne!(default_ref.send_buffer_size().unwrap(), EXPECTED);
+
+        let config = Config::new(&keypair)
+            .socket_recv_buffer_size(REQUESTED)
+            .socket_send_buffer_size(REQUESTED);
+        let mut transport = crate::tokio::Transport::new(config);
+
+        // Verify listener socket configured via `listen_on`.
+        transport
+            .listen_on(
+                ListenerId::next(),
+                "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap(),
+            )
+            .unwrap();
+        let listener_sock = transport
+            .listeners
+            .iter()
+            .next()
+            .expect("listener should be registered")
+            .try_clone_socket()
+            .unwrap();
+        let listener_ref = socket2::SockRef::from(&listener_sock);
+        assert_eq!(listener_ref.recv_buffer_size().unwrap(), EXPECTED);
+        assert_eq!(listener_ref.send_buffer_size().unwrap(), EXPECTED);
+
+        // Verify dialer socket creation path (`only_v6 = false`).
+        let dialer_sock = transport
+            .create_socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0), false)
+            .unwrap();
+        let dialer_ref = socket2::SockRef::from(&dialer_sock);
+        assert_eq!(dialer_ref.recv_buffer_size().unwrap(), EXPECTED);
+        assert_eq!(dialer_ref.send_buffer_size().unwrap(), EXPECTED);
+    }
+
+    #[cfg(feature = "tokio")]
+    #[test]
+    fn test_socket_buffer_size_overflow_rejected() {
+        let too_large = (std::ffi::c_int::MAX as usize).saturating_add(1);
+        let keypair = libp2p_identity::Keypair::generate_ed25519();
+        let dial_addr: Multiaddr = "/ip4/127.0.0.1/udp/12345/quic-v1".parse().unwrap();
+        let listen_addr: Multiaddr = "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap();
+
+        for config in [
+            Config::new(&keypair).socket_recv_buffer_size(too_large),
+            Config::new(&keypair).socket_send_buffer_size(too_large),
+        ] {
+            let mut transport = crate::tokio::Transport::new(config);
+
+            // Exercises `listen_on` -> `create_socket(..., true)`.
+            let listen_err = transport
+                .listen_on(ListenerId::next(), listen_addr.clone())
+                .unwrap_err();
+            match listen_err {
+                TransportError::Other(Error::Io(err)) => {
+                    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                }
+                other => panic!("expected InvalidInput I/O error from listen_on, got {other:?}"),
+            }
+
+            // Exercises `dial` -> `bound_socket` -> `create_socket(..., false)` (no active
+            // listener).
+            let Err(dial_err) = transport.dial(
+                dial_addr.clone(),
+                DialOpts {
+                    role: Endpoint::Dialer,
+                    port_use: PortUse::Reuse,
+                },
+            ) else {
+                panic!("expected dial to fail with InvalidInput");
+            };
+            match dial_err {
+                TransportError::Other(Error::Io(err)) => {
+                    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+                }
+                other => panic!("expected InvalidInput I/O error from dial, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(all(feature = "tokio", any(target_os = "linux", target_os = "android")))]
+    #[test]
+    #[tracing_test::traced_test]
+    fn test_socket_buffer_size_capped_logs_warning() {
+        let read_sysctl = |path: &str| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&v| v < std::ffi::c_int::MAX as usize)
+                .map(|v| v + 1)
+                .unwrap_or(std::ffi::c_int::MAX as usize)
+        };
+        // Requesting `rmem_max + 1` / `wmem_max + 1` specifically exercises the Linux
+        // `(max, 2 * max]` band where `getsockopt` returns `2 * max >= requested`.
+        let capped_recv = read_sysctl("/proc/sys/net/core/rmem_max");
+        let capped_send = read_sysctl("/proc/sys/net/core/wmem_max");
+        let keypair = libp2p_identity::Keypair::generate_ed25519();
+        let transport = crate::tokio::Transport::new(
+            Config::new(&keypair)
+                .socket_recv_buffer_size(capped_recv)
+                .socket_send_buffer_size(capped_send),
+        );
+
+        let socket = transport
+            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), true)
+            .unwrap();
+        let sock_ref = socket2::SockRef::from(&socket);
+        assert!(sock_ref.recv_buffer_size().unwrap() / 2 < capped_recv);
+        assert!(sock_ref.send_buffer_size().unwrap() / 2 < capped_send);
+        assert!(logs_contain(
+            "UDP socket receive buffer size smaller than requested"
+        ));
+        assert!(logs_contain(
+            "UDP socket send buffer size smaller than requested"
+        ));
     }
 }

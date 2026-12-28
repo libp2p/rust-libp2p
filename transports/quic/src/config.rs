@@ -71,6 +71,12 @@ pub struct Config {
 
     /// Parameters governing MTU discovery. See [`MtuDiscoveryConfig`] for details.
     mtu_discovery_config: Option<MtuDiscoveryConfig>,
+
+    /// Receive buffer size (`SO_RCVBUF`) in bytes for UDP sockets created by the transport.
+    pub(crate) socket_recv_buffer_size: Option<usize>,
+
+    /// Send buffer size (`SO_SNDBUF`) in bytes for UDP sockets created by the transport.
+    pub(crate) socket_send_buffer_size: Option<usize>,
 }
 
 #[expect(deprecated)]
@@ -101,6 +107,8 @@ impl Config {
             max_stream_data: 10_000_000,
             keypair: keypair.clone(),
             mtu_discovery_config: Some(Default::default()),
+            socket_recv_buffer_size: None,
+            socket_send_buffer_size: None,
         }
     }
 
@@ -139,6 +147,37 @@ impl Config {
         self.mtu_discovery_config = None;
         self
     }
+
+    /// Set the receive buffer size (`SO_RCVBUF`) in bytes for UDP sockets created by the
+    /// transport.
+    ///
+    /// Applied to both listener and dialer sockets. By default, the operating system default is
+    /// used.
+    ///
+    /// Values exceeding `c_int::MAX` fail socket creation with
+    /// [`std::io::ErrorKind::InvalidInput`]. Operating systems enforce their own upper bounds: on
+    /// Linux and Android, values above `net.core.rmem_max` are silently clamped and a warning is
+    /// logged; on platforms such as macOS and BSD, exceeding the OS limit (for example
+    /// `kern.ipc.maxsockbuf`) returns an I/O error from listening or dialing.
+    pub fn socket_recv_buffer_size(mut self, size: usize) -> Self {
+        self.socket_recv_buffer_size = Some(size);
+        self
+    }
+
+    /// Set the send buffer size (`SO_SNDBUF`) in bytes for UDP sockets created by the transport.
+    ///
+    /// Applied to both listener and dialer sockets. By default, the operating system default is
+    /// used.
+    ///
+    /// Values exceeding `c_int::MAX` fail socket creation with
+    /// [`std::io::ErrorKind::InvalidInput`]. Operating systems enforce their own upper bounds: on
+    /// Linux and Android, values above `net.core.wmem_max` are silently clamped and a warning is
+    /// logged; on platforms such as macOS and BSD, exceeding the OS limit (for example
+    /// `kern.ipc.maxsockbuf`) returns an I/O error from listening or dialing.
+    pub fn socket_send_buffer_size(mut self, size: usize) -> Self {
+        self.socket_send_buffer_size = Some(size);
+        self
+    }
 }
 
 /// Represents the inner configuration for [`quinn`].
@@ -164,6 +203,8 @@ impl From<Config> for QuinnConfig {
             handshake_timeout: _,
             keypair,
             mtu_discovery_config,
+            socket_recv_buffer_size: _,
+            socket_send_buffer_size: _,
         } = config;
         let mut transport = quinn::TransportConfig::default();
         // Disable uni-directional streams.

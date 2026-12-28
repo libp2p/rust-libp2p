@@ -44,6 +44,31 @@ async fn tokio_smoke() {
 #[cfg(feature = "tokio")]
 #[tokio::test]
 #[tracing_test::traced_test]
+async fn custom_socket_buffer_sizes() {
+    let (a_peer_id, mut a_transport) = create_transport::<quic::tokio::Provider>(|cfg| {
+        *cfg = cfg
+            .clone()
+            .socket_recv_buffer_size(123_456)
+            .socket_send_buffer_size(123_456);
+    });
+    let (b_peer_id, mut b_transport) = create_transport::<quic::tokio::Provider>(|cfg| {
+        *cfg = cfg
+            .clone()
+            .socket_recv_buffer_size(123_456)
+            .socket_send_buffer_size(123_456);
+    });
+
+    let addr = start_listening(&mut a_transport, "/ip4/127.0.0.1/udp/0/quic-v1").await;
+    let ((a_connected, _, _), (b_connected, _)) =
+        connect(&mut a_transport, &mut b_transport, addr).await;
+
+    assert_eq!(a_connected, b_peer_id);
+    assert_eq!(b_connected, a_peer_id);
+}
+
+#[cfg(feature = "tokio")]
+#[tokio::test]
+#[tracing_test::traced_test]
 async fn endpoint_reuse() {
     let (_, mut a_transport) = create_default_transport::<quic::tokio::Provider>();
     let (_, mut b_transport) = create_default_transport::<quic::tokio::Provider>();

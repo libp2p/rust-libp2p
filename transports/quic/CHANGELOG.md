@@ -1,5 +1,8 @@
 ## 0.15.0
 
+- Add `Config::socket_recv_buffer_size` and `Config::socket_send_buffer_size` to configure
+  `SO_RCVBUF` and `SO_SNDBUF` on UDP sockets created by the transport.
+
 - Disable Quinn's client-side address-validation token cache to prevent tokens received from one
   peer being sent to an unrelated peer.
   See [PR 6899](https://github.com/libp2p/rust-libp2p/pull/6899)
