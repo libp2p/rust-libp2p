@@ -3,6 +3,10 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Fix connections denied by another behaviour being tracked as established, which caused a
+  `debug_assert` panic and lost requests.
+  See [PR 6601](https://github.com/libp2p/rust-libp2p/pull/6601).
+
 <!-- Update to libp2p-swarm v0.49.0 -->
 
 ## 0.30.0

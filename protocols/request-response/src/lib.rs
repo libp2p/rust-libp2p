@@ -90,7 +90,7 @@ use libp2p_identity::PeerId;
 use libp2p_swarm::{
     ConnectionDenied, ConnectionHandler, ConnectionId, DialError, NetworkBehaviour, NotifyHandler,
     PeerAddresses, THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
-    behaviour::{AddressChange, ConnectionClosed, DialFailure, FromSwarm},
+    behaviour::{AddressChange, ConnectionClosed, DialFailure, FromSwarm, ListenFailure},
     dial_opts::DialOpts,
 };
 use smallvec::SmallVec;
@@ -714,6 +714,8 @@ where
             return;
         }
         if let Some(peer) = peer_id {
+            self.remove_denied_connection(peer, connection_id, || OutboundFailure::DialFailure);
+
             // If there are pending outgoing requests when a dial failure occurs,
             // it is implied that we are not connected to the peer, since pending
             // outgoing requests are drained when a connection is established and
@@ -731,6 +733,56 @@ where
                         }));
                 }
             }
+        }
+    }
+
+    fn on_listen_failure(
+        &mut self,
+        ListenFailure {
+            peer_id,
+            connection_id,
+            ..
+        }: ListenFailure,
+    ) {
+        if let Some(peer) = peer_id {
+            self.remove_denied_connection(peer, connection_id, || {
+                OutboundFailure::ConnectionClosed
+            });
+        }
+    }
+
+    /// Removes a connection that another behaviour denied after [`Self::preload_new_handler`]
+    /// recorded it.
+    ///
+    /// Neither `ConnectionEstablished` nor `ConnectionClosed` follows for such a connection. The
+    /// requests preloaded into its handler are gone, so they are reported as failed.
+    ///
+    /// Does nothing if the connection was never recorded, i.e. if it failed earlier.
+    fn remove_denied_connection(
+        &mut self,
+        peer: PeerId,
+        connection_id: ConnectionId,
+        error: impl Fn() -> OutboundFailure,
+    ) {
+        let Some(connections) = self.connected.get_mut(&peer) else {
+            return;
+        };
+        let Some(position) = connections.iter().position(|c| c.id == connection_id) else {
+            return;
+        };
+        let connection = connections.remove(position);
+        if connections.is_empty() {
+            self.connected.remove(&peer);
+        }
+
+        for request_id in connection.pending_outbound_responses {
+            self.pending_events
+                .push_back(ToSwarm::GenerateEvent(Event::OutboundFailure {
+                    peer,
+                    connection_id,
+                    request_id,
+                    error: error(),
+                }));
         }
     }
 
@@ -842,6 +894,7 @@ where
             }
             FromSwarm::AddressChange(address_change) => self.on_address_change(address_change),
             FromSwarm::DialFailure(dial_failure) => self.on_dial_failure(dial_failure),
+            FromSwarm::ListenFailure(listen_failure) => self.on_listen_failure(listen_failure),
             _ => {}
         }
     }
