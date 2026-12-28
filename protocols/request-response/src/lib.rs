@@ -369,8 +369,17 @@ where
     addresses: PeerAddresses,
     /// Requests that have not yet been sent and are waiting for a connection
     /// to be established.
-    pending_outbound_requests: HashMap<PeerId, SmallVec<[OutboundMessage<TCodec>; 10]>>,
+    pending_outbound_requests: HashMap<PeerId, QueuedRequests<TCodec>>,
+    /// Hands the `pending_outbound_requests` of a peer to the handler of its new connection.
+    ///
+    /// Set when the handler is created and used on `ConnectionEstablished`. The swarm does both in
+    /// one go, so a single slot is enough. If the connection is denied instead, the next one
+    /// overwrites it.
+    queued_requests_sender: Option<(ConnectionId, oneshot::Sender<QueuedRequests<TCodec>>)>,
 }
+
+/// Requests waiting for a connection to be established.
+type QueuedRequests<TCodec> = SmallVec<[OutboundMessage<TCodec>; 10]>;
 
 impl<TCodec> Behaviour<TCodec>
 where
@@ -416,6 +425,7 @@ where
             pending_events: VecDeque::new(),
             connected: HashMap::new(),
             pending_outbound_requests: HashMap::new(),
+            queued_requests_sender: None,
             addresses: PeerAddresses::default(),
         }
     }
@@ -737,22 +747,27 @@ where
     /// Creates the handler for a new connection to `peer`.
     ///
     /// Queued requests stay in the behaviour until `ConnectionEstablished`, as the connection may
-    /// still be denied. The handler is only told how many to expect, so that the connection isn't
-    /// closed as idle before they arrive.
-    fn new_handler(&self, peer: &PeerId) -> Handler<TCodec> {
+    /// still be denied. The handler only gets a channel to receive them from. This way, the
+    /// connection task sends them without the swarm having to be polled again.
+    fn new_handler(&mut self, connection_id: ConnectionId, peer: &PeerId) -> Handler<TCodec> {
+        let (sender, receiver) = self
+            .pending_outbound_requests
+            .contains_key(peer)
+            .then(oneshot::channel)
+            .unzip();
+        self.queued_requests_sender = sender.map(|sender| (connection_id, sender));
+
         Handler::new(
             self.inbound_protocols.clone(),
             self.codec.clone(),
             self.config.request_timeout,
             self.next_inbound_request_id.clone(),
             self.config.max_concurrent_streams,
-            self.pending_outbound_requests
-                .get(peer)
-                .map_or(0, |requests| requests.len()),
+            receiver,
         )
     }
 
-    /// Records the connection and flushes its queued requests. Runs on `ConnectionEstablished`.
+    /// Records the connection and hands the queued requests to its handler.
     fn on_connection_established(&mut self, established: ConnectionEstablished) {
         let ConnectionEstablished {
             peer_id,
@@ -767,17 +782,22 @@ where
         };
         let mut connection = Connection::new(connection_id, remote_address);
 
-        if let Some(pending_requests) = self.pending_outbound_requests.remove(&peer_id) {
-            for request in pending_requests {
-                connection
-                    .pending_outbound_responses
-                    .insert(request.request_id);
-                self.pending_events.push_back(ToSwarm::NotifyHandler {
-                    peer_id,
-                    handler: NotifyHandler::One(connection_id),
-                    event: request,
-                });
-            }
+        if let Some((_, sender)) = self
+            .queued_requests_sender
+            .take()
+            .filter(|(id, _)| *id == connection_id)
+        {
+            let requests = self
+                .pending_outbound_requests
+                .remove(&peer_id)
+                .unwrap_or_default();
+            connection
+                .pending_outbound_responses
+                .extend(requests.iter().map(|request| request.request_id));
+
+            // Only fails if the connection is already closing. In that case, the requests are
+            // reported as failed on `ConnectionClosed`.
+            let _ = sender.send(requests);
         }
 
         self.connected.entry(peer_id).or_default().push(connection);
@@ -793,12 +813,12 @@ where
 
     fn handle_established_inbound_connection(
         &mut self,
-        _: ConnectionId,
+        connection_id: ConnectionId,
         peer: PeerId,
         _: &Multiaddr,
         _: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        Ok(self.new_handler(&peer))
+        Ok(self.new_handler(connection_id, &peer))
     }
 
     fn handle_pending_outbound_connection(
@@ -825,13 +845,13 @@ where
 
     fn handle_established_outbound_connection(
         &mut self,
-        _: ConnectionId,
+        connection_id: ConnectionId,
         peer: PeerId,
         _: &Multiaddr,
         _: Endpoint,
         _: PortUse,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        Ok(self.new_handler(&peer))
+        Ok(self.new_handler(connection_id, &peer))
     }
 
     fn on_swarm_event(&mut self, event: FromSwarm) {

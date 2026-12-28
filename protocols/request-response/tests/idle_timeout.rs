@@ -18,7 +18,8 @@
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
-//! Tests that requests queued for a not yet connected peer survive a zero idle connection timeout.
+//! Tests that requests queued for a not yet connected peer are sent before the new connection can
+//! be closed as idle, by either side.
 
 use std::{
     future::Future,
@@ -30,7 +31,7 @@ use std::{
 
 use futures::prelude::*;
 use libp2p_core::{
-    ConnectedPoint, Endpoint, Multiaddr, Transport as _,
+    ConnectedPoint, Endpoint, Transport as _,
     transport::{MemoryTransport, PortUse},
     upgrade::Version,
 };
@@ -38,7 +39,8 @@ use libp2p_identity::{Keypair, PeerId};
 use libp2p_request_response as request_response;
 use libp2p_request_response::{Codec, Message, ProtocolSupport};
 use libp2p_swarm::{
-    ConnectionHandler, ConnectionId, NetworkBehaviour, StreamProtocol, Swarm, SwarmEvent, ToSwarm,
+    ConnectionHandler, ConnectionHandlerEvent, ConnectionId, NetworkBehaviour, StreamProtocol,
+    Swarm, SwarmEvent,
     behaviour::{ConnectionEstablished, FromSwarm},
 };
 use libp2p_swarm_test::SwarmExt;
@@ -90,8 +92,8 @@ fn behaviour() -> request_response::Behaviour<UnitCodec> {
 
 /// Polls every task once before handing it to tokio.
 ///
-/// On a multi-threaded runtime, a connection task may run before the swarm delivers the first
-/// `NotifyHandler` to it. Polling on spawn makes that ordering deterministic.
+/// On a multi-threaded runtime, a connection task may run before the behaviour is told that the
+/// connection is established. Polling on spawn makes that ordering deterministic.
 fn eager_executor(mut task: Pin<Box<dyn Future<Output = ()> + Send>>) {
     let waker = futures::task::noop_waker();
     if task
@@ -166,67 +168,136 @@ async fn queued_request_keeps_new_connection_alive() {
     }
 }
 
-/// Every queued request reaches the handler in its own `NotifyHandler`, so the handler must keep
-/// the connection alive until the last of them has arrived, not just the first.
-#[test]
-fn handler_keeps_connection_alive_until_last_queued_request() {
-    const NUM_REQUESTS: usize = 3;
+/// Queued requests must be sent as soon as the connection is established, even if the application
+/// doesn't poll the swarm again. Otherwise, a busy application leaves the connection unused and the
+/// remote may close it as idle.
+#[tokio::test]
+async fn queued_request_is_sent_without_polling_the_swarm() {
+    let mut listener = Swarm::new_ephemeral_tokio(|_| behaviour());
+    let listener_id = *listener.local_peer_id();
+    let (listener_addr, _) = listener.listen().with_memory_addr_external().await;
 
-    let mut behaviour = behaviour();
-    let peer = PeerId::random();
-    let address: Multiaddr = "/memory/1".parse().unwrap();
-    let connection_id = ConnectionId::new_unchecked(1);
+    let mut dialer = Swarm::new_ephemeral_tokio(|_| behaviour());
+    dialer
+        .behaviour_mut()
+        .send_request_with_addresses(&listener_id, (), vec![listener_addr]);
 
-    for _ in 0..NUM_REQUESTS {
-        behaviour.send_request(&peer, ());
-    }
+    let request_received = tokio::spawn(async move {
+        listener
+            .wait(|event| match event {
+                SwarmEvent::Behaviour(request_response::Event::Message {
+                    message: Message::Request { .. },
+                    ..
+                }) => Some(()),
+                _ => None,
+            })
+            .await
+    });
+    dialer
+        .wait(|event| matches!(event, SwarmEvent::ConnectionEstablished { .. }).then_some(()))
+        .await;
 
-    let mut handler = behaviour
+    // From here on, `dialer` is not polled anymore.
+    tokio::time::timeout(Duration::from_secs(5), request_received)
+        .await
+        .expect("the request to be sent without polling the swarm")
+        .unwrap();
+}
+
+fn establish_outbound(
+    behaviour: &mut request_response::Behaviour<UnitCodec>,
+    connection_id: ConnectionId,
+    peer: PeerId,
+) -> <request_response::Behaviour<UnitCodec> as NetworkBehaviour>::ConnectionHandler {
+    behaviour
         .handle_established_outbound_connection(
             connection_id,
             peer,
-            &address,
+            &"/memory/1".parse().unwrap(),
             Endpoint::Dialer,
             PortUse::Reuse,
         )
-        .unwrap();
+        .unwrap()
+}
+
+fn on_connection_established(
+    behaviour: &mut request_response::Behaviour<UnitCodec>,
+    connection_id: ConnectionId,
+    peer: PeerId,
+) {
     behaviour.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
         peer_id: peer,
         connection_id,
         endpoint: &ConnectedPoint::Dialer {
-            address,
+            address: "/memory/1".parse().unwrap(),
             role_override: Endpoint::Dialer,
             port_use: PortUse::Reuse,
         },
         failed_addresses: &[],
         other_established: 0,
     }));
+}
 
+/// Returns how many outbound streams the handler requests until it is pending.
+fn num_requested_streams(handler: &mut impl ConnectionHandler) -> usize {
     let waker = futures::task::noop_waker();
     let mut cx = Context::from_waker(&waker);
-    let mut delivered = 0;
-    while let Poll::Ready(event) = behaviour.poll(&mut cx) {
-        if let ToSwarm::NotifyHandler { event, .. } = event {
-            assert!(
-                handler.connection_keep_alive(),
-                "only {delivered} of {NUM_REQUESTS} queued requests were delivered"
-            );
-            handler.on_behaviour_event(event);
-            delivered += 1;
-        }
+    let mut num = 0;
+    while let Poll::Ready(event) = handler.poll(&mut cx) {
+        assert!(matches!(
+            event,
+            ConnectionHandlerEvent::OutboundSubstreamRequest { .. }
+        ));
+        num += 1;
+    }
+    num
+}
+
+/// The handler must keep the connection alive until it has received the queued requests, and must
+/// receive all of them at once.
+#[test]
+fn handler_keeps_connection_alive_until_queued_requests_arrive() {
+    const NUM_REQUESTS: usize = 3;
+
+    let mut behaviour = behaviour();
+    let peer = PeerId::random();
+    let connection_id = ConnectionId::new_unchecked(1);
+
+    for _ in 0..NUM_REQUESTS {
+        behaviour.send_request(&peer, ());
     }
 
-    assert_eq!(delivered, NUM_REQUESTS);
+    let mut handler = establish_outbound(&mut behaviour, connection_id, peer);
+    assert_eq!(num_requested_streams(&mut handler), 0);
+    assert!(handler.connection_keep_alive());
+
+    on_connection_established(&mut behaviour, connection_id, peer);
+    assert_eq!(num_requested_streams(&mut handler), NUM_REQUESTS);
     assert!(!handler.connection_keep_alive());
 
     // A connection without queued requests is not kept alive.
-    let handler = behaviour
-        .handle_established_inbound_connection(
-            ConnectionId::new_unchecked(2),
-            peer,
-            &"/memory/1".parse().unwrap(),
-            &"/memory/2".parse().unwrap(),
-        )
-        .unwrap();
+    let handler = establish_outbound(&mut behaviour, ConnectionId::new_unchecked(2), peer);
     assert!(!handler.connection_keep_alive());
+}
+
+/// A denied connection must not take the queued requests with it.
+#[test]
+fn queued_requests_survive_denied_connection() {
+    let mut behaviour = behaviour();
+    let peer = PeerId::random();
+    let request_id = behaviour.send_request(&peer, ());
+
+    // Denied by a sibling behaviour: the handler is dropped, `ConnectionEstablished` never follows.
+    drop(establish_outbound(
+        &mut behaviour,
+        ConnectionId::new_unchecked(1),
+        peer,
+    ));
+    assert!(behaviour.is_pending_outbound(&peer, &request_id));
+
+    let connection_id = ConnectionId::new_unchecked(2);
+    let mut handler = establish_outbound(&mut behaviour, connection_id, peer);
+    on_connection_established(&mut behaviour, connection_id, peer);
+    assert_eq!(num_requested_streams(&mut handler), 1);
+    assert!(behaviour.is_pending_outbound(&peer, &request_id));
 }
