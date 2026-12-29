@@ -188,39 +188,22 @@ impl<P: Provider> GenTransport<P> {
         }
     }
 
-    fn create_socket(&self, socket_addr: SocketAddr, only_v6: bool) -> io::Result<UdpSocket> {
-        if let Some(size) = self.socket_recv_buffer_size {
-            validate_socket_buffer_size("receive", size)?;
-        }
-        if let Some(size) = self.socket_send_buffer_size {
-            validate_socket_buffer_size("send", size)?;
-        }
-
+    fn create_socket(&self, socket_addr: SocketAddr) -> io::Result<UdpSocket> {
         let socket = Socket::new(
             Domain::for_address(socket_addr),
             Type::DGRAM,
             Some(socket2::Protocol::UDP),
         )?;
-        if only_v6 && socket_addr.is_ipv6() {
+        if socket_addr.is_ipv6() {
             socket.set_only_v6(true)?;
         }
         if let Some(size) = self.socket_recv_buffer_size {
-            configure_socket_buffer(
-                &socket,
-                "receive",
-                size,
-                Socket::set_recv_buffer_size,
-                Socket::recv_buffer_size,
-            )?;
+            socket.set_recv_buffer_size(size)?;
+            log_if_buffer_size_capped("receive", size, socket.recv_buffer_size());
         }
         if let Some(size) = self.socket_send_buffer_size {
-            configure_socket_buffer(
-                &socket,
-                "send",
-                size,
-                Socket::set_send_buffer_size,
-                Socket::send_buffer_size,
-            )?;
+            socket.set_send_buffer_size(size)?;
+            log_if_buffer_size_capped("send", size, socket.send_buffer_size());
         }
 
         socket.bind(&socket_addr.into())?;
@@ -237,7 +220,7 @@ impl<P: Provider> GenTransport<P> {
             SocketFamily::Ipv4 => SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0),
             SocketFamily::Ipv6 => SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), 0),
         };
-        let socket = self.create_socket(listen_socket_addr, false)?;
+        let socket = self.create_socket(listen_socket_addr)?;
         let endpoint_config = self.quinn_config.endpoint_config.clone();
         let endpoint = Self::new_endpoint(endpoint_config, None, socket)?;
         Ok(endpoint)
@@ -258,9 +241,7 @@ impl<P: Provider> Transport for GenTransport<P> {
         let (socket_addr, version, _peer_id) = self.remote_multiaddr_to_socketaddr(addr, false)?;
         let endpoint_config = self.quinn_config.endpoint_config.clone();
         let server_config = self.quinn_config.server_config.clone();
-        let socket = self
-            .create_socket(socket_addr, true)
-            .map_err(Self::Error::from)?;
+        let socket = self.create_socket(socket_addr).map_err(Self::Error::from)?;
 
         let socket_c = socket.try_clone().map_err(Self::Error::from)?;
         let endpoint = Self::new_endpoint(endpoint_config, Some(server_config), socket)?;
@@ -758,27 +739,9 @@ fn multiaddr_to_socketaddr(
     }
 }
 
-/// Validates that a requested socket buffer size fits in `c_int` before passing to `socket2`.
-fn validate_socket_buffer_size(direction: &str, size: usize) -> io::Result<()> {
-    if std::ffi::c_int::try_from(size).is_err() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("socket {direction} buffer size {size} exceeds maximum supported value"),
-        ));
-    }
-    Ok(())
-}
-
-/// Applies `SO_RCVBUF` or `SO_SNDBUF` to `socket` and logs a warning if the OS granted less.
-fn configure_socket_buffer(
-    socket: &Socket,
-    direction: &str,
-    size: usize,
-    set: fn(&Socket, usize) -> io::Result<()>,
-    get: fn(&Socket) -> io::Result<usize>,
-) -> io::Result<()> {
-    set(socket, size)?;
-    match get(socket) {
+/// Logs a warning if the OS granted a smaller socket buffer size than requested.
+fn log_if_buffer_size_capped(direction: &str, requested: usize, actual: io::Result<usize>) {
+    match actual {
         Ok(actual) => {
             // Linux and Android double SO_RCVBUF/SO_SNDBUF for kernel bookkeeping overhead and
             // return the doubled value from getsockopt.
@@ -787,9 +750,9 @@ fn configure_socket_buffer(
             } else {
                 actual
             };
-            if effective < size {
+            if effective < requested {
                 tracing::warn!(
-                    requested = size,
+                    requested,
                     actual = effective,
                     "UDP socket {direction} buffer size smaller than requested; \
                      consider raising the OS socket buffer limit"
@@ -803,7 +766,6 @@ fn configure_socket_buffer(
             );
         }
     }
-    Ok(())
 }
 
 /// Turns an IP address and port into the corresponding QUIC multiaddr.
@@ -1053,7 +1015,7 @@ mod tests {
         // prove the options actually took effect.
         let default_transport = crate::tokio::Transport::new(Config::new(&keypair));
         let default_sock = default_transport
-            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), true)
+            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))
             .unwrap();
         let default_ref = socket2::SockRef::from(&default_sock);
         assert_ne!(default_ref.recv_buffer_size().unwrap(), EXPECTED);
@@ -1082,58 +1044,13 @@ mod tests {
         assert_eq!(listener_ref.recv_buffer_size().unwrap(), EXPECTED);
         assert_eq!(listener_ref.send_buffer_size().unwrap(), EXPECTED);
 
-        // Verify dialer socket creation path (`only_v6 = false`).
+        // Verify dialer socket creation path.
         let dialer_sock = transport
-            .create_socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0), false)
+            .create_socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), 0))
             .unwrap();
         let dialer_ref = socket2::SockRef::from(&dialer_sock);
         assert_eq!(dialer_ref.recv_buffer_size().unwrap(), EXPECTED);
         assert_eq!(dialer_ref.send_buffer_size().unwrap(), EXPECTED);
-    }
-
-    #[cfg(feature = "tokio")]
-    #[test]
-    fn test_socket_buffer_size_overflow_rejected() {
-        let too_large = (std::ffi::c_int::MAX as usize).saturating_add(1);
-        let keypair = libp2p_identity::Keypair::generate_ed25519();
-        let dial_addr: Multiaddr = "/ip4/127.0.0.1/udp/12345/quic-v1".parse().unwrap();
-        let listen_addr: Multiaddr = "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap();
-
-        for config in [
-            Config::new(&keypair).socket_recv_buffer_size(too_large),
-            Config::new(&keypair).socket_send_buffer_size(too_large),
-        ] {
-            let mut transport = crate::tokio::Transport::new(config);
-
-            // Exercises `listen_on` -> `create_socket(..., true)`.
-            let listen_err = transport
-                .listen_on(ListenerId::next(), listen_addr.clone())
-                .unwrap_err();
-            match listen_err {
-                TransportError::Other(Error::Io(err)) => {
-                    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-                }
-                other => panic!("expected InvalidInput I/O error from listen_on, got {other:?}"),
-            }
-
-            // Exercises `dial` -> `bound_socket` -> `create_socket(..., false)` (no active
-            // listener).
-            let Err(dial_err) = transport.dial(
-                dial_addr.clone(),
-                DialOpts {
-                    role: Endpoint::Dialer,
-                    port_use: PortUse::Reuse,
-                },
-            ) else {
-                panic!("expected dial to fail with InvalidInput");
-            };
-            match dial_err {
-                TransportError::Other(Error::Io(err)) => {
-                    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-                }
-                other => panic!("expected InvalidInput I/O error from dial, got {other:?}"),
-            }
-        }
     }
 
     #[cfg(all(feature = "tokio", any(target_os = "linux", target_os = "android")))]
@@ -1160,7 +1077,7 @@ mod tests {
         );
 
         let socket = transport
-            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0), true)
+            .create_socket(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))
             .unwrap();
         let sock_ref = socket2::SockRef::from(&socket);
         assert!(sock_ref.recv_buffer_size().unwrap() / 2 < capped_recv);

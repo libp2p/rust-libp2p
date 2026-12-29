@@ -154,11 +154,10 @@ impl Config {
     /// Applied to both listener and dialer sockets. By default, the operating system default is
     /// used.
     ///
-    /// Values exceeding `c_int::MAX` fail socket creation with
-    /// [`std::io::ErrorKind::InvalidInput`]. Operating systems enforce their own upper bounds: on
-    /// Linux and Android, values above `net.core.rmem_max` are silently clamped and a warning is
-    /// logged; on platforms such as macOS and BSD, exceeding the OS limit (for example
-    /// `kern.ipc.maxsockbuf`) returns an I/O error from listening or dialing.
+    /// Operating systems enforce their own upper bounds: on Linux and Android, values above
+    /// `net.core.rmem_max` are silently clamped and a warning is logged; on platforms such as
+    /// macOS and BSD, exceeding the OS limit (for example `kern.ipc.maxsockbuf`) returns an I/O
+    /// error from listening or dialing.
     pub fn socket_recv_buffer_size(mut self, size: usize) -> Self {
         self.socket_recv_buffer_size = Some(size);
         self
@@ -169,11 +168,10 @@ impl Config {
     /// Applied to both listener and dialer sockets. By default, the operating system default is
     /// used.
     ///
-    /// Values exceeding `c_int::MAX` fail socket creation with
-    /// [`std::io::ErrorKind::InvalidInput`]. Operating systems enforce their own upper bounds: on
-    /// Linux and Android, values above `net.core.wmem_max` are silently clamped and a warning is
-    /// logged; on platforms such as macOS and BSD, exceeding the OS limit (for example
-    /// `kern.ipc.maxsockbuf`) returns an I/O error from listening or dialing.
+    /// Operating systems enforce their own upper bounds: on Linux and Android, values above
+    /// `net.core.wmem_max` are silently clamped and a warning is logged; on platforms such as
+    /// macOS and BSD, exceeding the OS limit (for example `kern.ipc.maxsockbuf`) returns an I/O
+    /// error from listening or dialing.
     pub fn socket_send_buffer_size(mut self, size: usize) -> Self {
         self.socket_send_buffer_size = Some(size);
         self
