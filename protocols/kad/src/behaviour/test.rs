@@ -1686,3 +1686,106 @@ fn get_closest_peers_should_return_up_to_k_peers() {
         }))
     }
 }
+
+mod put_record_to_quorum {
+    use super::*;
+
+    fn test_config() -> Config {
+        let mut cfg = Config::new(PROTOCOL_NAME);
+        cfg.set_replication_interval(None)
+            .set_publication_interval(None)
+            .set_provider_publication_interval(None)
+            .set_periodic_bootstrap_interval(None)
+            .set_automatic_bootstrap_throttle(None);
+        cfg
+    }
+
+    fn node_with_connection(remote: PeerId) -> Behaviour<MemoryStore> {
+        let local = PeerId::random();
+        let mut node = Behaviour::with_config(local, MemoryStore::new(local), test_config());
+        let address: Multiaddr = "/memory/7000".parse().unwrap();
+        node.add_address(&remote, address.clone());
+        node.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+            peer_id: remote,
+            connection_id: ConnectionId::new_unchecked(0),
+            endpoint: &ConnectedPoint::Dialer {
+                address,
+                role_override: Endpoint::Dialer,
+                port_use: PortUse::Reuse,
+            },
+            failed_addresses: &[],
+            other_established: 0,
+        }));
+        node
+    }
+
+    fn drain(node: &mut Behaviour<MemoryStore>) -> (Vec<Event>, Vec<(PeerId, HandlerIn)>) {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut events = Vec::new();
+        let mut requests = Vec::new();
+        for _ in 0..64 {
+            match NetworkBehaviour::poll(node, &mut cx) {
+                Poll::Ready(ToSwarm::GenerateEvent(event)) => events.push(event),
+                Poll::Ready(ToSwarm::NotifyHandler { peer_id, event, .. }) => {
+                    requests.push((peer_id, event))
+                }
+                Poll::Ready(_) => {}
+                Poll::Pending => return (events, requests),
+            }
+        }
+        panic!("the behaviour did not reach idle");
+    }
+
+    #[test]
+    fn quorum_counts_distinct_peers() {
+        let peer = PeerId::random();
+        let mut node = node_with_connection(peer);
+        let key = Key::new(&b"distinct-quorum");
+        let value = vec![1, 2, 3];
+        let query_id = node.put_record_to(
+            Record::new(key.clone(), value.clone()),
+            vec![peer, peer].into_iter(),
+            Quorum::All,
+        );
+
+        let (_, requests) = drain(&mut node);
+        let token = match requests.as_slice() {
+            [(requested_peer, HandlerIn::PutRecord { query_id, .. })]
+                if requested_peer == &peer =>
+            {
+                *query_id
+            }
+            other => panic!("expected one PUT_VALUE request to the peer, got {other:?}"),
+        };
+
+        NetworkBehaviour::on_connection_handler_event(
+            &mut node,
+            peer,
+            ConnectionId::new_unchecked(0),
+            HandlerEvent::PutRecordRes {
+                key,
+                value,
+                query_id: token,
+            },
+        );
+
+        let (events, _) = drain(&mut node);
+        let outcome = events
+            .into_iter()
+            .find_map(|event| match event {
+                Event::OutboundQueryProgressed {
+                    id,
+                    result: QueryResult::PutRecord(result),
+                    step,
+                    ..
+                } if id == query_id && step.last => Some(result),
+                _ => None,
+            })
+            .expect("the put record query should finish");
+
+        assert!(
+            outcome.is_ok(),
+            "acknowledgement from the only distinct peer should complete the put: {outcome:?}",
+        );
+    }
+}

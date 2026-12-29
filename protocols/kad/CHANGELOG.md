@@ -1,5 +1,8 @@
 ## 0.50.0
 
+- Fix `Behaviour::put_record_to` to evaluate the quorum over distinct peers, ignoring duplicate peer IDs.
+  See [#6882](https://github.com/libp2p/rust-libp2p/issues/6882).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
