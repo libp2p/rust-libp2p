@@ -3741,11 +3741,18 @@ where
             peer_score
                 .decay_interval
                 .reset(peer_score.params.decay_interval);
+            register_waker(&mut peer_score.decay_interval, cx);
         }
 
         if self.heartbeat.poll_unpin(cx).is_ready() {
             self.heartbeat();
             self.heartbeat.reset(self.config.heartbeat_interval());
+            register_waker(&mut self.heartbeat, cx);
+
+            // The heartbeat may have queued events.
+            if let Some(event) = self.events.pop_front() {
+                return Poll::Ready(event);
+            }
         }
 
         Poll::Pending
@@ -3762,6 +3769,19 @@ where
             FromSwarm::AddressChange(address_change) => self.on_address_change(address_change),
             _ => {}
         }
+    }
+}
+
+/// Registers the task's waker with a timer that has just been reset.
+///
+/// A timer wakes the task that last polled it while it was pending. A timer that fired and was
+/// reset has no such task, so without this poll nothing would wake the behaviour for its next
+/// tick.
+fn register_waker(timer: &mut Delay, cx: &mut Context<'_>) {
+    if timer.poll_unpin(cx).is_ready() {
+        // The interval is so short that the timer has fired again already. Ask for another poll
+        // instead of handling the tick here, so that other parts of the swarm get a turn.
+        cx.waker().wake_by_ref();
     }
 }
 
