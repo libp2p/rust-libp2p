@@ -908,7 +908,11 @@ where
     where
         I: ExactSizeIterator<Item = PeerId>,
     {
-        let quorum = if peers.len() > 0 {
+        // The quorum counts distinct peers, as the query contacts each peer once: a peer named
+        // more than once is kept at its first occurrence.
+        let mut seen = FnvHashSet::default();
+        let peers = peers.filter(|p| seen.insert(*p)).collect::<Vec<_>>();
+        let quorum = if !peers.is_empty() {
             quorum.eval(NonZeroUsize::new(peers.len()).expect("> 0"))
         } else {
             // If no peers are given, we just let the query fail immediately
