@@ -1121,3 +1121,88 @@ async fn closing_listener_before_reservation_is_accepted_does_not_panic() {
         }
     }
 }
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn reservation_renewal_succeeds_at_max_reservations() {
+    let relay_addr = Multiaddr::empty().with(Protocol::Memory(rand::random::<u64>()));
+    let mut relay = build_relay_with_config(relay::Config {
+        max_reservations: 1,
+        // Must be >= 4s so the client's `duration - duration / 4` renewal fires before expiry.
+        reservation_duration: Duration::from_secs(4),
+        ..relay::Config::default()
+    });
+    let relay_peer_id = *relay.local_peer_id();
+
+    relay.listen_on(relay_addr.clone()).unwrap();
+    relay.add_external_address(relay_addr.clone());
+
+    let circuit_addr = relay_addr
+        .with(Protocol::P2p(relay_peer_id))
+        .with(Protocol::P2pCircuit);
+
+    let mut client_1 = build_client();
+    let client_1_peer_id = *client_1.local_peer_id();
+    client_1.listen_on(circuit_addr.clone()).unwrap();
+
+    // Wait for `client_1` to establish its initial reservation (filling `max_reservations = 1`).
+    let mut deadline = futures_timer::Delay::new(Duration::from_secs(10));
+    loop {
+        tokio::select! {
+            e = relay.select_next_some() => {
+                if let SwarmEvent::Behaviour(RelayEvent::Relay(
+                    relay::Event::ReservationReqAccepted { src_peer_id, renewed },
+                )) = e
+                {
+                    assert_eq!(src_peer_id, client_1_peer_id);
+                    assert!(!renewed);
+                    break;
+                }
+            }
+            _ = client_1.select_next_some() => {}
+            _ = &mut deadline => panic!("client_1 initial reservation was never accepted"),
+        }
+    }
+
+    // A second client requesting a new reservation while `max_reservations` is full must be denied.
+    let mut client_2 = build_client();
+    let client_2_peer_id = *client_2.local_peer_id();
+    client_2.listen_on(circuit_addr).unwrap();
+
+    let mut client_2_denied = false;
+    let mut client_1_renewed = false;
+    let mut deadline = futures_timer::Delay::new(Duration::from_secs(10));
+    while !(client_2_denied && client_1_renewed) {
+        tokio::select! {
+            e = relay.select_next_some() => match e {
+                SwarmEvent::Behaviour(RelayEvent::Relay(
+                    relay::Event::ReservationReqDenied { src_peer_id, status },
+                )) if src_peer_id == client_2_peer_id => {
+                    assert!(matches!(status, relay::StatusCode::ResourceLimitExceeded));
+                    client_2_denied = true;
+                }
+                SwarmEvent::Behaviour(RelayEvent::Relay(
+                    relay::Event::ReservationReqAccepted { src_peer_id, .. },
+                )) if src_peer_id == client_2_peer_id => {
+                    panic!("client_2 reservation should have been denied at max_reservations");
+                }
+                SwarmEvent::Behaviour(RelayEvent::Relay(
+                    relay::Event::ReservationReqAccepted { src_peer_id, renewed: true },
+                )) if src_peer_id == client_1_peer_id => {
+                    client_1_renewed = true;
+                }
+                SwarmEvent::Behaviour(RelayEvent::Relay(
+                    relay::Event::ReservationReqDenied { src_peer_id, status },
+                )) if src_peer_id == client_1_peer_id => {
+                    panic!("client_1 reservation renewal was denied with {status:?}");
+                }
+                _ => {}
+            },
+            _ = client_1.select_next_some() => {}
+            _ = client_2.select_next_some() => {}
+            _ = &mut deadline => panic!(
+                "timed out waiting for client_2_denied={client_2_denied} and client_1_renewed={client_1_renewed}"
+            ),
+        }
+    }
+}
