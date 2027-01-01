@@ -166,20 +166,36 @@ impl Metrics {
 impl super::Recorder<libp2p_kad::Event> for Metrics {
     fn record(&self, event: &libp2p_kad::Event) {
         match event {
-            libp2p_kad::Event::OutboundQueryProgressed { result, stats, .. } => {
-                self.query_result_num_requests
-                    .get_or_create(&result.into())
-                    .observe(stats.num_requests().into());
-                self.query_result_num_success
-                    .get_or_create(&result.into())
-                    .observe(stats.num_successes().into());
-                self.query_result_num_failure
-                    .get_or_create(&result.into())
-                    .observe(stats.num_failures().into());
-                if let Some(duration) = stats.duration() {
-                    self.query_result_duration
-                        .get_or_create(&result.into())
-                        .observe(duration.as_secs_f64());
+            libp2p_kad::Event::OutboundQueryProgressed {
+                result,
+                stats,
+                step,
+                ..
+            } => {
+                // Record and provider lookups report cumulative stats. Bootstrap reports stats
+                // for each subquery.
+                if step.last
+                    || !matches!(
+                        result,
+                        libp2p_kad::QueryResult::GetRecord(_)
+                            | libp2p_kad::QueryResult::GetProviders(_)
+                    )
+                {
+                    let labels = result.into();
+                    self.query_result_num_requests
+                        .get_or_create(&labels)
+                        .observe(stats.num_requests().into());
+                    self.query_result_num_success
+                        .get_or_create(&labels)
+                        .observe(stats.num_successes().into());
+                    self.query_result_num_failure
+                        .get_or_create(&labels)
+                        .observe(stats.num_failures().into());
+                    if let Some(duration) = stats.duration() {
+                        self.query_result_duration
+                            .get_or_create(&labels)
+                            .observe(duration.as_secs_f64());
+                    }
                 }
 
                 match result {
@@ -413,4 +429,177 @@ enum Request {
     AddProvider,
     GetRecord,
     PutRecord,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        num::NonZeroUsize,
+        task::{Context, Poll, Waker},
+    };
+
+    use libp2p_identity::PeerId;
+    use libp2p_kad::{self as kad, store::MemoryStore};
+    use libp2p_swarm::{
+        DialError, NetworkBehaviour, ToSwarm,
+        behaviour::{DialFailure, FromSwarm},
+    };
+    use prometheus_client::encoding::text::encode;
+
+    use super::*;
+    use crate::Recorder;
+
+    #[test]
+    fn get_record_metrics_observe_query_once() {
+        let progress =
+            kad::QueryResult::GetRecord(Ok(kad::GetRecordOk::FoundRecord(kad::PeerRecord {
+                peer: Some(PeerId::random()),
+                record: kad::Record::new(b"key".to_vec(), b"value".to_vec()),
+            })));
+        let finished =
+            kad::QueryResult::GetRecord(Ok(kad::GetRecordOk::FinishedWithNoAdditionalRecord {
+                cache_candidates: Default::default(),
+            }));
+
+        assert_lookup_metrics(
+            progress,
+            finished,
+            "GetRecord",
+            "kad_query_result_get_record_ok_total 1",
+        );
+    }
+
+    #[test]
+    fn get_providers_metrics_observe_query_once() {
+        let progress = kad::QueryResult::GetProviders(Ok(kad::GetProvidersOk::FoundProviders {
+            key: kad::RecordKey::new(b"key"),
+            providers: [PeerId::random()].into_iter().collect(),
+        }));
+        let finished = kad::QueryResult::GetProviders(Ok(
+            kad::GetProvidersOk::FinishedWithNoAdditionalRecord {
+                closest_peers: Vec::new(),
+            },
+        ));
+
+        assert_lookup_metrics(
+            progress,
+            finished,
+            "GetProviders",
+            "kad_query_result_get_providers_ok_count 1",
+        );
+    }
+
+    #[test]
+    fn bootstrap_metrics_observe_non_final_subquery() {
+        let mut registry = Registry::default();
+        let metrics = Metrics::new(&mut registry);
+        let (id, _, stats) = query_stats();
+        metrics.record(&kad::Event::OutboundQueryProgressed {
+            id,
+            result: kad::QueryResult::Bootstrap(Ok(kad::BootstrapOk {
+                peer: PeerId::random(),
+                num_remaining: 1,
+            })),
+            stats,
+            step: kad::ProgressStep {
+                count: NonZeroUsize::MIN,
+                last: false,
+            },
+        });
+
+        assert!(
+            metrics
+                .query_result_num_requests
+                .get(&QueryResult {
+                    r#type: QueryType::Bootstrap
+                })
+                .is_some()
+        );
+    }
+
+    fn assert_lookup_metrics(
+        progress: kad::QueryResult,
+        finished: kad::QueryResult,
+        query_type: &str,
+        result_sample: &str,
+    ) {
+        let mut registry = Registry::default();
+        let metrics = Metrics::new(&mut registry);
+        let (id, in_progress, complete) = query_stats();
+
+        for (index, (result, stats)) in [(progress, in_progress), (finished, complete)]
+            .into_iter()
+            .enumerate()
+        {
+            metrics.record(&kad::Event::OutboundQueryProgressed {
+                id,
+                result,
+                stats,
+                step: kad::ProgressStep {
+                    count: NonZeroUsize::new(index + 1).unwrap(),
+                    last: index == 1,
+                },
+            });
+        }
+
+        let mut output = String::new();
+        encode(&mut output, &registry).unwrap();
+        for (metric, expected_sum) in [
+            ("num_requests", 1.0),
+            ("num_success", 0.0),
+            ("num_failure", 1.0),
+            (
+                "duration_seconds",
+                complete.duration().unwrap().as_secs_f64(),
+            ),
+        ] {
+            let count = format!("kad_query_result_{metric}_count{{type=\"{query_type}\"}} 1");
+            assert!(output.lines().any(|line| line == count), "expected {count}");
+            let sum = format!("kad_query_result_{metric}_sum{{type=\"{query_type}\"}} ");
+            let sum: f64 = output
+                .lines()
+                .find_map(|line| line.strip_prefix(&sum))
+                .expect("histogram sum")
+                .parse()
+                .unwrap();
+            assert!(
+                (sum - expected_sum).abs() <= f64::EPSILON,
+                "{metric}: expected {expected_sum}, got {sum}"
+            );
+        }
+        assert!(
+            output.lines().any(|line| line == result_sample),
+            "expected {result_sample}"
+        );
+    }
+
+    fn query_stats() -> (kad::QueryId, kad::QueryStats, kad::QueryStats) {
+        let local = PeerId::random();
+        let remote = PeerId::random();
+        let mut behaviour = kad::Behaviour::new(local, MemoryStore::new(local));
+        let id = behaviour.put_record_to(
+            kad::Record::new(b"key".to_vec(), b"value".to_vec()),
+            [remote].into_iter(),
+            kad::Quorum::One,
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let Poll::Ready(ToSwarm::Dial { opts }) = behaviour.poll(&mut cx) else {
+            panic!("expected a dial");
+        };
+        let in_progress = *behaviour.query(&id).unwrap().stats();
+        behaviour.on_swarm_event(FromSwarm::DialFailure(DialFailure {
+            peer_id: Some(remote),
+            error: &DialError::Aborted,
+            connection_id: opts.connection_id(),
+        }));
+
+        let Poll::Ready(ToSwarm::GenerateEvent(kad::Event::OutboundQueryProgressed {
+            stats, ..
+        })) = behaviour.poll(&mut cx)
+        else {
+            panic!("expected query completion");
+        };
+        (id, in_progress, stats)
+    }
 }
