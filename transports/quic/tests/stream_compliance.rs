@@ -21,6 +21,13 @@ async fn read_after_close() {
     libp2p_muxer_test_harness::read_after_close(alice, bob).await;
 }
 
+#[tokio::test]
+async fn reset_delivers_error_code() {
+    let (alice, bob) = connected_peers().await;
+
+    libp2p_muxer_test_harness::reset_delivers_error_code(alice, bob).await;
+}
+
 async fn connected_peers() -> (quic::Connection, quic::Connection) {
     let mut dialer = new_transport().boxed();
     let mut listener = new_transport().boxed();

@@ -6,6 +6,7 @@ use std::{
 
 use futures::{AsyncRead, AsyncWrite, FutureExt};
 use js_sys::Uint8Array;
+use libp2p_core::muxing::{ResetStream, StreamErrorCode};
 use send_wrapper::SendWrapper;
 use web_sys::{ReadableStreamDefaultReader, WritableStreamDefaultWriter};
 
@@ -199,6 +200,13 @@ impl Drop for StreamInner {
 
         // Cancel any ongoing reads.
         detach_promise(self.reader.cancel());
+    }
+}
+
+impl ResetStream for Stream {
+    fn reset(self: Pin<&mut Self>, _: StreamErrorCode) {
+        // Error codes are not specified for WebTransport yet.
+        // Dropping the stream closes it, see `StreamInner::drop`.
     }
 }
 

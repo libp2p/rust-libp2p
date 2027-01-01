@@ -25,6 +25,7 @@ use std::{
 };
 
 use futures::{AsyncRead, AsyncWrite};
+use libp2p_core::muxing::{ResetStream, StreamErrorCode, StreamReset};
 
 /// A single stream on a connection
 pub struct Stream {
@@ -46,6 +47,48 @@ impl Stream {
     }
 }
 
+impl ResetStream for Stream {
+    fn reset(mut self: Pin<&mut Self>, code: StreamErrorCode) {
+        let code = quinn::VarInt::from_u32(code.into_u32());
+
+        // These only fail if the respective half of the stream is finished or reset already.
+        let _ = self.send.reset(code);
+        let _ = self.recv.stop(code);
+    }
+}
+
+fn to_stream_reset(code: quinn::VarInt) -> StreamReset {
+    // QUIC allows for error codes of up to 62 bits, libp2p only for 32 bits.
+    let code = u32::try_from(code.into_inner())
+        .map_or(StreamErrorCode::CODE_OUT_OF_RANGE, StreamErrorCode::new);
+
+    StreamReset::new(code)
+}
+
+/// Translates a `RESET_STREAM` from the remote into a [`StreamReset`].
+fn map_read_error(error: io::Error) -> io::Error {
+    let read_error = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<quinn::ReadError>());
+
+    match read_error {
+        Some(quinn::ReadError::Reset(code)) => to_stream_reset(*code).into(),
+        _ => error,
+    }
+}
+
+/// Translates a `STOP_SENDING` from the remote into a [`StreamReset`].
+fn map_write_error(error: io::Error) -> io::Error {
+    let write_error = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<quinn::WriteError>());
+
+    match write_error {
+        Some(quinn::WriteError::Stopped(code)) => to_stream_reset(*code).into(),
+        _ => error,
+    }
+}
+
 impl AsyncRead for Stream {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -57,7 +100,7 @@ impl AsyncRead for Stream {
         {
             return Poll::Ready(Ok(0));
         }
-        Pin::new(&mut self.recv).poll_read(cx, buf)
+        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf).map_err(map_read_error)
     }
 }
 
@@ -67,9 +110,7 @@ impl AsyncWrite for Stream {
         cx: &mut Context,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.send)
-            .poll_write(cx, buf)
-            .map_err(Into::into)
+        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf).map_err(map_write_error)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<io::Result<()>> {

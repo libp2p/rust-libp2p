@@ -33,7 +33,7 @@ use std::{
 
 use futures::{prelude::*, ready};
 use libp2p_core::{
-    muxing::{StreamMuxer, StreamMuxerEvent},
+    muxing::{ResetStream, StreamErrorCode, StreamMuxer, StreamMuxerEvent, StreamReset},
     upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo},
 };
 use thiserror::Error;
@@ -97,7 +97,7 @@ where
         }
 
         if let Poll::Ready(res) = self.poll_inner(cx) {
-            return Poll::Ready(res);
+            return Poll::Ready(res.map(Stream::new));
         }
 
         self.inbound_stream_waker = Some(cx.waker().clone());
@@ -110,7 +110,7 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Result<Self::Substream, Self::Error>> {
         let stream = ready!(self.connection.poll_new_outbound(cx))
-            .map(Stream)
+            .map(Stream::new)
             .map_err(Error)?;
         Poll::Ready(Ok(stream))
     }
@@ -131,12 +131,13 @@ where
 
         if this.inbound_stream_buffer.len() >= MAX_BUFFERED_INBOUND_STREAMS {
             tracing::warn!(
-                stream=%inbound_stream.0,
-                "dropping stream because buffer is full"
+                stream=%inbound_stream,
+                "resetting stream because buffer is full"
             );
-            drop(inbound_stream);
+            inbound_stream.reset(StreamErrorCode::RESOURCE_LIMIT_EXCEEDED.into_u32());
         } else {
-            this.inbound_stream_buffer.push_back(inbound_stream);
+            this.inbound_stream_buffer
+                .push_back(Stream::new(inbound_stream));
 
             if let Some(waker) = this.inbound_stream_waker.take() {
                 waker.wake()
@@ -151,7 +152,62 @@ where
 
 /// A stream produced by the yamux multiplexer.
 #[derive(Debug)]
-pub struct Stream(yamux::Stream);
+pub struct Stream(
+    /// `None` once we have reset the stream.
+    Option<yamux::Stream>,
+);
+
+impl Stream {
+    fn new(stream: yamux::Stream) -> Self {
+        Self(Some(stream))
+    }
+
+    fn inner(&mut self) -> io::Result<&mut yamux::Stream> {
+        self.0.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::BrokenPipe, "stream has been reset locally")
+        })
+    }
+}
+
+impl ResetStream for Stream {
+    fn reset(mut self: Pin<&mut Self>, code: StreamErrorCode) {
+        if let Some(stream) = self.0.take() {
+            stream.reset(code.into_u32());
+        }
+    }
+}
+
+fn to_stream_reset(reset: yamux::StreamReset) -> StreamReset {
+    // A reset without an error code is equivalent to one with `NO_ERROR`.
+    let code = reset
+        .code()
+        .map_or(StreamErrorCode::NO_ERROR, StreamErrorCode::new);
+
+    StreamReset::new(code)
+}
+
+/// Translates a reset by the remote, as reported by `yamux` on reads, into a [`StreamReset`].
+fn map_read_error(error: io::Error) -> io::Error {
+    let reset = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<yamux::StreamReset>());
+
+    match reset {
+        Some(reset) => to_stream_reset(*reset).into(),
+        None => error,
+    }
+}
+
+/// Reports a failed write as a [`StreamReset`] if the remote reset the stream.
+///
+/// `yamux` does not tell a reset apart from other reasons for which a stream can no longer be
+/// written to.
+fn map_write_error(stream: &yamux::Stream, error: io::Error) -> io::Error {
+    match stream.is_reset() {
+        Some(reset) => to_stream_reset(reset).into(),
+        None => error,
+    }
+}
 
 impl AsyncRead for Stream {
     fn poll_read(
@@ -159,7 +215,9 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        Pin::new(self.inner()?)
+            .poll_read(cx, buf)
+            .map_err(map_read_error)
     }
 
     fn poll_read_vectored(
@@ -167,7 +225,9 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         bufs: &mut [IoSliceMut<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_read_vectored(cx, bufs)
+        Pin::new(self.inner()?)
+            .poll_read_vectored(cx, bufs)
+            .map_err(map_read_error)
     }
 }
 
@@ -177,7 +237,11 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        let stream = self.inner()?;
+
+        Pin::new(&mut *stream)
+            .poll_write(cx, buf)
+            .map_err(|e| map_write_error(stream, e))
     }
 
     fn poll_write_vectored(
@@ -185,15 +249,27 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write_vectored(cx, bufs)
+        let stream = self.inner()?;
+
+        Pin::new(&mut *stream)
+            .poll_write_vectored(cx, bufs)
+            .map_err(|e| map_write_error(stream, e))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        let stream = self.inner()?;
+
+        Pin::new(&mut *stream)
+            .poll_flush(cx)
+            .map_err(|e| map_write_error(stream, e))
     }
 
     fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_close(cx)
+        let stream = self.inner()?;
+
+        Pin::new(&mut *stream)
+            .poll_close(cx)
+            .map_err(|e| map_write_error(stream, e))
     }
 }
 
@@ -201,11 +277,10 @@ impl<C> Muxer<C>
 where
     C: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    fn poll_inner(&mut self, cx: &mut Context<'_>) -> Poll<Result<Stream, Error>> {
+    fn poll_inner(&mut self, cx: &mut Context<'_>) -> Poll<Result<yamux::Stream, Error>> {
         let stream = ready!(self.connection.poll_next_inbound(cx))
             .ok_or(Error(yamux::ConnectionError::Closed))?
-            .map_err(Error)
-            .map(Stream)?;
+            .map_err(Error)?;
 
         Poll::Ready(Ok(stream))
     }

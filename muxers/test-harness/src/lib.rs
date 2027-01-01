@@ -1,7 +1,7 @@
 use std::{
     fmt,
     future::Future,
-    mem,
+    io, mem,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -10,7 +10,7 @@ use std::{
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Stream, StreamExt, future};
 use libp2p_core::{
     StreamMuxer, UpgradeInfo,
-    muxing::StreamMuxerExt,
+    muxing::{ResetStream, StreamErrorCode, StreamMuxerExt, StreamReset},
     upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade},
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -107,6 +107,99 @@ where
         },
     )
     .await;
+}
+
+/// Verifies that resetting a stream with an error code fails the reads and writes of the remote
+/// with that error code.
+///
+/// Only applicable to muxers that are able to transmit error codes.
+pub async fn reset_delivers_error_code<A, B, S, E>(alice: A, bob: B)
+where
+    A: StreamMuxer<Substream = S, Error = E> + Unpin,
+    B: StreamMuxer<Substream = S, Error = E> + Unpin,
+    S: AsyncRead + AsyncWrite + ResetStream + Send + Unpin + 'static,
+    E: fmt::Debug,
+{
+    // Outside of the range reserved for libp2p and using all four bytes.
+    const CODE: StreamErrorCode = StreamErrorCode::new(0x1234_5678);
+
+    run_commutative(
+        alice,
+        bob,
+        |mut stream| async move {
+            stream.write_all(b"PING").await.unwrap();
+            stream.flush().await.unwrap();
+
+            let mut buf = Vec::new();
+            let error = stream.read_to_end(&mut buf).await.unwrap_err();
+            assert_reset(&error, CODE);
+
+            let error = write_until_error(&mut stream).await;
+            assert_reset(&error, CODE);
+        },
+        |mut stream| async move {
+            let mut buf = [0u8; 4];
+            stream.read_exact(&mut buf).await.unwrap();
+
+            Pin::new(&mut stream).reset(CODE);
+        },
+    )
+    .await;
+}
+
+/// Verifies that dropping a stream without closing it is reported to the remote as a reset
+/// without an error code.
+///
+/// Only applicable to muxers that reset a stream when it is dropped and that report resets as
+/// errors.
+pub async fn drop_is_reported_as_reset<A, B, S, E>(alice: A, bob: B)
+where
+    A: StreamMuxer<Substream = S, Error = E> + Unpin,
+    B: StreamMuxer<Substream = S, Error = E> + Unpin,
+    S: AsyncRead + AsyncWrite + ResetStream + Send + Unpin + 'static,
+    E: fmt::Debug,
+{
+    run_commutative(
+        alice,
+        bob,
+        |mut stream| async move {
+            stream.write_all(b"PING").await.unwrap();
+            stream.flush().await.unwrap();
+
+            // Data sent ahead of the reset is still delivered.
+            let mut buf = Vec::new();
+            let error = stream.read_to_end(&mut buf).await.unwrap_err();
+            assert_eq!(buf, b"PONG");
+            assert_reset(&error, StreamErrorCode::NO_ERROR);
+
+            let error = write_until_error(&mut stream).await;
+            assert_reset(&error, StreamErrorCode::NO_ERROR);
+        },
+        |mut stream| async move {
+            let mut buf = [0u8; 4];
+            stream.read_exact(&mut buf).await.unwrap();
+
+            stream.write_all(b"PONG").await.unwrap();
+            stream.flush().await.unwrap();
+        },
+    )
+    .await;
+}
+
+fn assert_reset(error: &io::Error, code: StreamErrorCode) {
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    assert_eq!(StreamReset::from_error(error), Some(StreamReset::new(code)));
+}
+
+/// Writes to the stream until it fails.
+///
+/// A reset by the remote may only be noticed after some more writes went through.
+async fn write_until_error(stream: &mut (impl AsyncWrite + Unpin)) -> io::Error {
+    loop {
+        if let Err(error) = stream.write_all(b"PING").await {
+            return error;
+        }
+    }
 }
 
 /// Runs the given protocol between the two parties, ensuring commutativity, i.e. either party can

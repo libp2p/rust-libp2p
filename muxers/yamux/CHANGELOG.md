@@ -1,5 +1,11 @@
 ## 0.49.0
 
+- Send and receive error codes on stream resets.
+  Reads from a stream that the remote reset, e.g. by dropping it without closing it, now fail with
+  `io::ErrorKind::ConnectionReset` after all received data has been read, instead of signalling EOF.
+  Inbound streams that we cannot buffer are reset with `StreamErrorCode::RESOURCE_LIMIT_EXCEEDED`.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 

@@ -1,5 +1,10 @@
 ## 0.45.0
 
+- Add `muxing::ResetStream` to reset a substream with a `muxing::StreamErrorCode` that tells the remote why.
+  A reset by the remote is reported as an `io::Error` wrapping a `muxing::StreamReset`, which carries the error code.
+  `StreamMuxer::Substream` and `SubstreamBox::new` now require `ResetStream` to be implemented.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Deprecate `libp2p::core::util::unreachable` in favor of `match x {}`.
   Since Rust 1.100, passing an `Infallible` value to it triggers the `unreachable_code` lint.
   See [PR 6769](https://github.com/libp2p/rust-libp2p/pull/6769).

@@ -1,5 +1,9 @@
 ## 0.6.0
 
+- Implement `ResetStream` for `Stream`.
+  Error codes are not transmitted, as they are not specified for WebRTC yet.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Fix compilation with `panic = "unwind"` (e.g. `wasm32-unknown-emscripten`) and `wasm-bindgen`
   0.2.109 or later.
   See [PR 6747](https://github.com/libp2p/rust-libp2p/pull/6747).

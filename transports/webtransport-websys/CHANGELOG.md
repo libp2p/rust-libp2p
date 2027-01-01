@@ -1,5 +1,9 @@
 ## 0.7.0
 
+- Implement `ResetStream` for `Stream`.
+  Error codes are not transmitted, as they are not specified for WebTransport yet.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
