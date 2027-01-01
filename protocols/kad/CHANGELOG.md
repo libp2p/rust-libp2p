@@ -3,6 +3,11 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Fix disjoint-path queries ignoring a response that arrives after the path which sent the request
+  has finished, which left other paths waiting for it until the request timeout, and count
+  responses taken by any path in the query stats.
+  See [PR 6893](https://github.com/libp2p/rust-libp2p/pull/6893).
+
 <!-- Update to libp2p-swarm v0.49.0 -->
 
 ## 0.49.0
