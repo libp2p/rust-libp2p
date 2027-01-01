@@ -2233,7 +2233,10 @@ where
             self.fanout
                 .get_mut(&topic_hash)
                 .map(|peers| peers.remove(&peer_id));
-            if self.remove_peer_from_mesh(&peer_id, &topic_hash, None, false) {
+            // Use the unsubscribe backoff rather than the longer prune backoff, so the peer
+            // can return to the topic once the backoff of its own PRUNE is over.
+            let backoff = self.config.unsubscribe_backoff().as_secs();
+            if self.remove_peer_from_mesh(&peer_id, &topic_hash, Some(backoff), false) {
                 #[cfg(feature = "metrics")]
                 if let Some(m) = self.metrics.as_mut() {
                     m.peers_removed(&topic_hash, Churn::Unsub, 1);

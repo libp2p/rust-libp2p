@@ -1,5 +1,9 @@
 ## 0.51.0
 
+- Record the `unsubscribe_backoff` instead of the `prune_backoff` when a peer unsubscribes, so that it
+  can graft again after the backoff in its PRUNE without being refused and penalized.
+  See [issue 6918](https://github.com/libp2p/rust-libp2p/issues/6918).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).
