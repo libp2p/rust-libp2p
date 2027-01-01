@@ -25,12 +25,10 @@ x25519-dalek = "3"
 zeroize = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-snow = { version = "0.10", features = ["ring-resolver"], default-features = false }
+snow = { version = "0.10.3", features = ["ring-resolver"], default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-snow = { version = "0.10", features = ["default-resolver", "default-resolver-crypto"], default-features = false }
-# TODO: remove when snow updates to getrandom >= 0.4
-getrandom = { version = "0.3", features = ["wasm_js"] }
+snow = { version = "0.10.3", features = ["default-resolver", "default-resolver-crypto"], default-features = false }
 
 [dev-dependencies]
 quickcheck = { workspace = true }
