@@ -49,6 +49,8 @@ use crate::{PROTOCOL_NAME, behaviour::MAX_NUMBER_OF_UPGRADE_ATTEMPTS, protocol};
 #[derive(Debug)]
 pub enum Command {
     Connect,
+    /// A direct connection exists, the relayed one is no longer needed for DCUtR.
+    Done,
 }
 
 #[derive(Debug)]
@@ -205,6 +207,7 @@ impl ConnectionHandler for Handler {
 
     fn on_behaviour_event(&mut self, event: Self::FromBehaviour) {
         match event {
+            Command::Done => self.attempts = MAX_NUMBER_OF_UPGRADE_ATTEMPTS,
             Command::Connect => {
                 self.queued_events
                     .push_back(ConnectionHandlerEvent::OutboundSubstreamRequest {

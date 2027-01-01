@@ -241,6 +241,11 @@ impl NetworkBehaviour for Behaviour {
                 );
             }
 
+            self.queued_events.push_back(ToSwarm::NotifyHandler {
+                peer_id: peer,
+                handler: NotifyHandler::One(relayed_connection_id),
+                event: Either::Left(handler::relayed::Command::Done),
+            });
             self.queued_events.extend([ToSwarm::GenerateEvent(Event {
                 remote_peer_id: peer,
                 result: Ok(connection_id),
