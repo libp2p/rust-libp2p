@@ -1,5 +1,8 @@
 ## 0.51.0
 
+- Do not send partial message data in response to a peer that supports partial messages on a topic but did not request them; send only parts metadata.
+  See [PR 6926](https://github.com/libp2p/rust-libp2p/pull/6926).
+
 - Reject a GRAFT from an explicit peer with a PRUNE for each known topic, without peer exchange,
   as the gossipsub v1.1 spec asks; the GRAFT was ignored without a reply.
   See [PR 6840](https://github.com/libp2p/rust-libp2p/pull/6840).

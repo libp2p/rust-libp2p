@@ -313,6 +313,9 @@ impl State {
         // If the peer has sent us a partial message without a subscription message first,
         // insert it on the list with the defaults, supports_partial = false.
         let peer_subscription = topic.entry(peer_id).or_default();
+        let requests_partial = peer_subscription
+            .options
+            .is_some_and(|options| options.requests_partial);
 
         let peer_partial = peer_subscription
             .partial_messages
@@ -419,13 +422,17 @@ impl State {
             return actions;
         };
 
-        peer_partial.peer_metadata = Some(PeerMetadata::Local(peer_updated_metadata));
+        // A peer that did not request partial messages must not receive partial data
+        // (`partial_message` in the spec). It only receives our parts metadata.
+        if requests_partial {
+            peer_partial.peer_metadata = Some(PeerMetadata::Local(peer_updated_metadata));
+        }
 
         let cached_metadata = local_partial.content.metadata().as_slice().to_vec();
         actions.push(ReceivedAction::Publish(PublishAction::SendMessage {
             peer_id,
             rpc: RpcOut::PartialMessage(PartialMessage {
-                body: Some(body),
+                body: requests_partial.then_some(body),
                 metadata: Some(cached_metadata),
                 group_id: message.group_id.clone(),
                 topic_hash: message.topic_hash.clone(),

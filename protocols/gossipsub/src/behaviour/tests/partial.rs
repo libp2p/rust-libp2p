@@ -2118,3 +2118,60 @@ fn test_handle_publish_skips_stale_partial() {
         "Response should serve all cached parts, not the stale subset"
     );
 }
+
+/// Verifies that the answer to parts metadata carries no data for a peer that supports partial
+/// messages on the topic without requesting them.
+#[test]
+fn test_no_partial_data_in_answer_to_peer_that_does_not_request_partial() {
+    let group_id: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    let (mut gs, _, _, topics) = DefaultBehaviourTestBuilder::default()
+        .peer_no(0)
+        .topics(vec!["test-partial".into()])
+        .to_subscribe(true)
+        .requests_partial(true)
+        .supports_partial(true)
+        .create_network();
+    let topic_hash = topics[0].clone();
+    let (peer, mut queue) = add_peer_with_addr_and_kind(
+        &mut gs,
+        slice::from_ref(&topic_hash),
+        false,
+        false,
+        Multiaddr::empty(),
+        Some(PeerKind::Gossipsubv1_3),
+        false, // requests_partial
+        true,  // supports_partial
+    );
+
+    let mut message = Bitmap::new(group_id);
+    message.fill_parts(0b00001111);
+    gs.publish_partial(topic_hash.clone(), message).unwrap();
+    // the peer tells us that it has the other four parts
+    gs.on_connection_handler_event(
+        peer,
+        ConnectionId::new_unchecked(0),
+        HandlerEvent::Message {
+            rpc: RpcIn {
+                messages: vec![],
+                subscriptions: vec![],
+                control_msgs: vec![],
+                partial_message: Some(PartialMessage {
+                    topic_hash,
+                    group_id: group_id.to_vec(),
+                    body: None,
+                    metadata: Some(vec![0b11110000]),
+                }),
+            },
+            invalid_messages: vec![],
+        },
+    );
+
+    while let Some(rpc) = queue.try_pop() {
+        if let RpcOut::PartialMessage(partial) = rpc {
+            assert!(
+                partial.body.is_none(),
+                "data for a peer that did not request it"
+            );
+        }
+    }
+}
