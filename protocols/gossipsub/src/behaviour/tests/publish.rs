@@ -243,3 +243,89 @@ fn test_flood_publish() {
         "Message cache should contain published message"
     );
 }
+
+/// Duplicates of a message we published are counted apart from the duplicates of a message we
+/// first received from a peer.
+#[cfg(feature = "metrics")]
+#[test]
+fn test_duplicate_metrics_tell_published_messages_apart() {
+    use prometheus_client::registry::Registry;
+
+    use crate::{
+        metrics::{DuplicateOrigin, Metrics},
+        types::RawMessage,
+    };
+
+    // A message we published comes back with us as its source, so it has to be let in.
+    let config = ConfigBuilder::default()
+        .allow_self_origin(true)
+        .build()
+        .unwrap();
+
+    let publish_topic = String::from("test_duplicate_metrics");
+    let (mut gs, peers, mut queues, topic_hashes) = DefaultBehaviourTestBuilder::default()
+        .peer_no(5)
+        .topics(vec![publish_topic.clone()])
+        .to_subscribe(true)
+        .gs_config(config)
+        .create_network();
+    gs.metrics = Some(Metrics::new(
+        &mut Registry::default(),
+        Default::default(),
+        gs.config.duplicate_cache_time(),
+    ));
+    let topic_hash = &topic_hashes[0];
+
+    gs.publish(Topic::new(publish_topic), vec![0; 42]).unwrap();
+    let published = queues
+        .values_mut()
+        .find_map(|queue| {
+            while !queue.is_empty() {
+                if let Some(RpcOut::Publish { message, .. }) = queue.try_pop() {
+                    return Some(message);
+                }
+            }
+            None
+        })
+        .expect("the published message should be sent to a peer");
+    let published_len = published.raw_protobuf_len() as u64;
+
+    let received = RawMessage {
+        source: Some(peers[1]),
+        data: vec![1; 64],
+        sequence_number: Some(0),
+        topic: topic_hash.clone(),
+        signature: None,
+        key: None,
+        validated: true,
+    };
+    let received_len = received.raw_protobuf_len() as u64;
+
+    // The first time a peer sends us a message it is not a duplicate.
+    gs.handle_received_message(received.clone(), &peers[1]);
+    let metrics = gs.metrics.as_ref().unwrap();
+    assert_eq!(
+        metrics.recv_duplicates(topic_hash, DuplicateOrigin::Published),
+        (0, 0)
+    );
+    assert_eq!(
+        metrics.recv_duplicates(topic_hash, DuplicateOrigin::Received),
+        (0, 0)
+    );
+
+    // A peer sending our own message back to us is a duplicate of a published message.
+    gs.handle_received_message(published.clone(), &peers[0]);
+    gs.handle_received_message(published, &peers[2]);
+    // A second peer sending a message we got from the network is a duplicate of a received one.
+    gs.handle_received_message(received, &peers[3]);
+
+    let metrics = gs.metrics.as_ref().unwrap();
+    assert_eq!(
+        metrics.recv_duplicates(topic_hash, DuplicateOrigin::Published),
+        (2, 2 * published_len)
+    );
+    assert_eq!(
+        metrics.recv_duplicates(topic_hash, DuplicateOrigin::Received),
+        (1, received_len)
+    );
+}

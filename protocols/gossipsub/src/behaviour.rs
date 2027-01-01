@@ -502,7 +502,11 @@ where
         metrics_registry: &mut Registry,
         metrics_config: MetricsConfig,
     ) -> Self {
-        self.metrics = Some(Metrics::new(metrics_registry, metrics_config));
+        self.metrics = Some(Metrics::new(
+            metrics_registry,
+            metrics_config,
+            self.config.duplicate_cache_time(),
+        ));
         self
     }
 }
@@ -699,6 +703,10 @@ where
         // If the message isn't a duplicate and we have sent it to some peers add it to the
         // duplicate cache and memcache.
         self.duplicate_cache.insert(msg_id.clone());
+        #[cfg(feature = "metrics")]
+        if let Some(metrics) = self.metrics.as_mut() {
+            metrics.register_published_message_id(&msg_id);
+        }
         self.mcache.put(&msg_id, raw_message.clone());
 
         // Consider the message as delivered for gossip promises.
@@ -2003,6 +2011,14 @@ where
 
         if !self.duplicate_cache.insert(msg_id.clone()) {
             tracing::debug!(message_id=%msg_id, "Message already received, ignoring");
+            #[cfg(feature = "metrics")]
+            if let Some(metrics) = self.metrics.as_mut() {
+                metrics.msg_recvd_duplicate(
+                    &message.topic,
+                    &msg_id,
+                    raw_message.raw_protobuf_len(),
+                );
+            }
             if let PeerScoreState::Active(peer_score) = &mut self.peer_score {
                 peer_score.duplicated_message(propagation_source, &msg_id, &message.topic);
             }
