@@ -3274,6 +3274,7 @@ dependencies = [
  "futures-timer",
  "libp2p-core",
  "libp2p-identity",
+ "libp2p-quic",
  "libp2p-swarm",
  "libp2p-swarm-test",
  "quickcheck-ext",
