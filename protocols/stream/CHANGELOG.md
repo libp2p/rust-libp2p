@@ -1,5 +1,9 @@
 ## 0.1.0
 
+- Add `Control::accept_with_buffer` to queue bursts of concurrent inbound streams instead of
+  dropping them on an unbuffered channel, and log dropped inbound streams at `warn` level.
+  See [PR XXXX](https://github.com/libp2p/rust-libp2p/pull/XXXX).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
