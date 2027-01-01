@@ -20,15 +20,22 @@
 
 //! Tests for subscription, unsubscription, and join functionality.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use hashlink::LinkedHashMap;
-use libp2p_core::ConnectedPoint;
+use libp2p_core::{ConnectedPoint, Multiaddr};
+use libp2p_identity::PeerId;
+use libp2p_swarm::{
+    ConnectionId, NetworkBehaviour,
+    behaviour::{ConnectionClosed, ConnectionEstablished, FromSwarm},
+};
 
 use super::{DefaultBehaviourTestBuilder, flush_events};
 use crate::{
-    IdentTopic as Topic,
+    AllowAllSubscriptionFilter, Behaviour, IdentTopic as Topic, MaxCountSubscriptionFilter,
+    TopicHash,
     behaviour::tests::BehaviourTestBuilder,
+    queue::Queue,
     subscription_filter::WhitelistSubscriptionFilter,
     transform::IdentityTransform,
     types::{PeerDetails, PeerKind, RpcOut, Subscription, SubscriptionAction},
@@ -558,5 +565,125 @@ fn test_subscription_public_api() {
         gs.all_mesh_peers().cloned().collect::<BTreeSet<_>>(),
         peers,
         "Expected all_peers to contain all peers."
+    );
+}
+
+/// Simulates the swarm establishing a further connection to an already connected peer.
+fn connect_again(
+    gs: &mut Behaviour<IdentityTransform, MaxCountSubscriptionFilter<AllowAllSubscriptionFilter>>,
+    peer_id: PeerId,
+    connection_id: ConnectionId,
+) {
+    let peer = gs.connected_peers.get_mut(&peer_id).unwrap();
+    let other_established = peer.connections.len();
+    peer.connections.push(connection_id);
+    gs.on_swarm_event(FromSwarm::ConnectionEstablished(ConnectionEstablished {
+        peer_id,
+        connection_id,
+        endpoint: &ConnectedPoint::Listener {
+            local_addr: Multiaddr::empty(),
+            send_back_addr: Multiaddr::empty(),
+        },
+        failed_addresses: &[],
+        other_established,
+    }));
+}
+
+/// Simulates the swarm closing one of several connections to a peer.
+fn close_one(
+    gs: &mut Behaviour<IdentityTransform, MaxCountSubscriptionFilter<AllowAllSubscriptionFilter>>,
+    peer_id: PeerId,
+    connection_id: ConnectionId,
+) {
+    let remaining_established = gs.connected_peers[&peer_id].connections.len() - 1;
+    gs.on_swarm_event(FromSwarm::ConnectionClosed(ConnectionClosed {
+        peer_id,
+        connection_id,
+        endpoint: &ConnectedPoint::Listener {
+            local_addr: Multiaddr::empty(),
+            send_back_addr: Multiaddr::empty(),
+        },
+        remaining_established,
+        cause: None,
+    }));
+}
+
+/// Drains `queue` and returns the topics of every `SubscribeMany` RPC found in it.
+fn drain_subscriptions(queue: &mut Queue) -> Vec<Vec<TopicHash>> {
+    let mut sent = Vec::new();
+    while !queue.is_empty() {
+        if let Some(RpcOut::SubscribeMany(topics)) = queue.try_pop() {
+            sent.push(topics.into_iter().map(|(t, _, _)| t).collect());
+        }
+    }
+    sent
+}
+
+/// A peer forgets our subscriptions once its last connection to us closes. If it closed a
+/// connection we still hold and dialed us again, the new connection is not our first to it, but
+/// the peer must learn our subscriptions on it all the same.
+#[test]
+fn test_subscriptions_sent_on_additional_connection() {
+    let (mut gs, peers, queues, topic_hashes) = DefaultBehaviourTestBuilder::default()
+        .peer_no(1)
+        .topics(vec![String::from("topic1"), String::from("topic2")])
+        .to_subscribe(true)
+        .create_network();
+    let mut queues = flush_events(&mut gs, queues);
+    let peer = peers[0];
+
+    connect_again(&mut gs, peer, ConnectionId::new_unchecked(1));
+
+    let sent = drain_subscriptions(queues.get_mut(&peer).unwrap());
+    assert_eq!(sent.len(), 1, "one hello RPC on the additional connection");
+    assert_eq!(
+        sent[0].iter().collect::<BTreeSet<_>>(),
+        topic_hashes.iter().collect::<BTreeSet<_>>(),
+        "the hello RPC carries every subscribed topic"
+    );
+}
+
+/// The connections to a peer share one queue, so the hello RPC sent for a newer connection may
+/// have been taken by the handler of a connection that has since closed. Closing a connection
+/// while others remain sends the subscriptions again.
+#[test]
+fn test_subscriptions_resent_when_one_of_several_connections_closes() {
+    let (mut gs, peers, queues, topic_hashes) = DefaultBehaviourTestBuilder::default()
+        .peer_no(1)
+        .topics(vec![String::from("topic1")])
+        .to_subscribe(true)
+        .create_network();
+    let peer = peers[0];
+    connect_again(&mut gs, peer, ConnectionId::new_unchecked(1));
+    let mut queues = flush_events(&mut gs, queues);
+
+    close_one(&mut gs, peer, ConnectionId::new_unchecked(0));
+
+    let sent = drain_subscriptions(queues.get_mut(&peer).unwrap());
+    assert_eq!(sent, vec![topic_hashes], "subscriptions resent once");
+    assert_eq!(
+        gs.connected_peers[&peer].connections,
+        vec![ConnectionId::new_unchecked(1)]
+    );
+}
+
+/// A blacklisted peer is not sent our subscriptions on any connection event.
+#[test]
+fn test_subscriptions_not_resent_to_blacklisted_peer() {
+    let (mut gs, peers, queues, _) = DefaultBehaviourTestBuilder::default()
+        .peer_no(1)
+        .topics(vec![String::from("topic1")])
+        .to_subscribe(true)
+        .create_network();
+    let mut queues = flush_events(&mut gs, queues);
+    let peer = peers[0];
+    gs.blacklist_peer(&peer);
+
+    connect_again(&mut gs, peer, ConnectionId::new_unchecked(1));
+    close_one(&mut gs, peer, ConnectionId::new_unchecked(0));
+
+    assert!(
+        drain_subscriptions(queues.get_mut(&peer).unwrap()).is_empty(),
+        "nothing is sent to a blacklisted peer"
     );
 }

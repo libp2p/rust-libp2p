@@ -3217,7 +3217,15 @@ where
         }
 
         if other_established > 0 {
-            return; // Not our first connection to this peer, hence nothing to do.
+            // Not our first connection to this peer. The peer may nevertheless have closed every
+            // earlier connection on its side, and forgotten our subscriptions with them, while we
+            // still hold one we have not yet found to be dead. Send our subscriptions again, or
+            // the peer does not learn them for as long as this connection lasts. A peer that
+            // still knows them treats the repeat like any other SUBSCRIBE.
+            if !self.blacklisted_peers.contains(&peer_id) {
+                self.send_subscriptions(peer_id);
+            }
+            return;
         }
 
         if let PeerScoreState::Active(peer_score) = &mut self.peer_score {
@@ -3231,7 +3239,11 @@ where
         }
 
         tracing::debug!(peer=%peer_id, "New peer connected");
-        // Send all our topic subscriptions to the newly-connected peer in a single hello RPC.
+        self.send_subscriptions(peer_id);
+    }
+
+    /// Sends all our topic subscriptions to `peer_id` in a single hello RPC.
+    fn send_subscriptions(&mut self, peer_id: PeerId) {
         let topics: Vec<_> = self
             .mesh
             .keys()
@@ -3302,6 +3314,13 @@ where
                         }
                     }
                 }
+            }
+            // The connections to a peer share one queue, so the subscriptions sent when a newer
+            // connection was established may have been taken by the handler of the connection
+            // now closed, which the peer may already have dropped, and lost with it. Send them
+            // again over the connections that remain.
+            if !self.blacklisted_peers.contains(&peer_id) {
+                self.send_subscriptions(peer_id);
             }
         } else {
             // remove from mesh, topic_peers, peer_topic and the fanout
