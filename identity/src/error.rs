@@ -44,7 +44,8 @@ impl DecodingError {
         feature = "ecdsa",
         feature = "secp256k1",
         feature = "ed25519",
-        feature = "rsa"
+        feature = "rsa",
+        feature = "mldsa"
     ))]
     pub(crate) fn failed_to_parse<E, S>(what: &'static str, source: S) -> Self
     where
@@ -64,7 +65,8 @@ impl DecodingError {
         feature = "ecdsa",
         feature = "secp256k1",
         feature = "ed25519",
-        feature = "rsa"
+        feature = "rsa",
+        feature = "mldsa"
     ))]
     pub(crate) fn bad_protobuf(
         what: &'static str,
@@ -80,7 +82,8 @@ impl DecodingError {
         feature = "ecdsa",
         feature = "secp256k1",
         feature = "ed25519",
-        feature = "rsa"
+        feature = "rsa",
+        feature = "mldsa"
     ))]
     pub(crate) fn unknown_key_type(key_type: i32) -> Self {
         Self {
@@ -122,9 +125,12 @@ pub struct SigningError {
 
 /// An error during encoding of key material.
 impl SigningError {
-    #[cfg(all(
-        feature = "rsa",
-        any(not(target_arch = "wasm32"), target_os = "unknown")
+    #[cfg(any(
+        feature = "mldsa",
+        all(
+            feature = "rsa",
+            any(not(target_arch = "wasm32"), target_os = "unknown")
+        )
     ))]
     pub(crate) fn new<S: ToString>(msg: S) -> Self {
         Self {
@@ -133,9 +139,12 @@ impl SigningError {
         }
     }
 
-    #[cfg(all(
-        feature = "rsa",
-        any(not(target_arch = "wasm32"), target_os = "unknown")
+    #[cfg(any(
+        feature = "mldsa",
+        all(
+            feature = "rsa",
+            any(not(target_arch = "wasm32"), target_os = "unknown")
+        )
     ))]
     pub(crate) fn source(self, source: impl Error + Send + Sync + 'static) -> Self {
         Self {

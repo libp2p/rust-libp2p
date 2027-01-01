@@ -26,6 +26,7 @@ tracing = { workspace = true }
 either = "1.16"
 
 [dev-dependencies]
+libp2p-identity = { workspace = true, features = ["mldsa", "rand"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 libp2p-swarm-test = { path = "../../swarm-test" }
 libp2p-swarm = { workspace = true, features = ["macros"] }

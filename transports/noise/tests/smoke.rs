@@ -110,6 +110,37 @@ fn xx() {
         .quickcheck(prop as fn(Vec<Message>) -> bool)
 }
 
+/// The XX handshake between every pairing of ML-DSA-65 and Ed25519 identities.
+/// An ML-DSA-65 identity adds 5288 bytes to the handshake payload of its side.
+#[test]
+fn xx_with_mldsa_identities() {
+    let mldsa = || identity::Keypair::generate_mldsa(identity::mldsa::ParameterSet::MlDsa65);
+    let pairings = [
+        (mldsa(), mldsa()),
+        (mldsa(), identity::Keypair::generate_ed25519()),
+        (identity::Keypair::generate_ed25519(), mldsa()),
+    ];
+
+    for (server_id, client_id) in pairings {
+        let (client, server) = tokio::io::duplex(100);
+        let (client, server) = (client.compat(), server.compat());
+
+        let ((reported_client_id, _), (reported_server_id, _)) =
+            futures::executor::block_on(futures::future::try_join(
+                noise::Config::new(&server_id)
+                    .unwrap()
+                    .upgrade_inbound(server, ""),
+                noise::Config::new(&client_id)
+                    .unwrap()
+                    .upgrade_outbound(client, ""),
+            ))
+            .unwrap();
+
+        assert_eq!(reported_client_id, client_id.public().to_peer_id());
+        assert_eq!(reported_server_id, server_id.public().to_peer_id());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Message(Vec<u8>);
 

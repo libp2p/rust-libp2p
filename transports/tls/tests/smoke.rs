@@ -4,8 +4,46 @@ use libp2p_swarm::{Config, Swarm, SwarmEvent, dummy};
 
 #[tokio::test]
 async fn can_establish_connection() {
-    let mut swarm1 = make_swarm();
-    let mut swarm2 = make_swarm();
+    establish_connection(
+        libp2p_identity::Keypair::generate_ed25519(),
+        libp2p_identity::Keypair::generate_ed25519(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn can_establish_connection_with_mldsa_identities() {
+    use libp2p_identity::mldsa::ParameterSet;
+
+    establish_connection(
+        libp2p_identity::Keypair::generate_mldsa(ParameterSet::MlDsa65),
+        libp2p_identity::Keypair::generate_mldsa(ParameterSet::MlDsa65),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn can_establish_connection_between_mldsa_and_ed25519_identities() {
+    use libp2p_identity::mldsa::ParameterSet;
+
+    establish_connection(
+        libp2p_identity::Keypair::generate_mldsa(ParameterSet::MlDsa65),
+        libp2p_identity::Keypair::generate_ed25519(),
+    )
+    .await;
+    establish_connection(
+        libp2p_identity::Keypair::generate_ed25519(),
+        libp2p_identity::Keypair::generate_mldsa(ParameterSet::MlDsa65),
+    )
+    .await
+}
+
+async fn establish_connection(
+    listener: libp2p_identity::Keypair,
+    dialer: libp2p_identity::Keypair,
+) {
+    let mut swarm1 = make_swarm(listener);
+    let mut swarm2 = make_swarm(dialer);
 
     let listen_address = {
         let expected_listener_id = swarm1.listen_on(Protocol::Memory(0).into()).unwrap();
@@ -52,9 +90,7 @@ async fn can_establish_connection() {
     assert_eq!(&outbound_peer_id, swarm1.local_peer_id());
 }
 
-fn make_swarm() -> Swarm<dummy::Behaviour> {
-    let identity = libp2p_identity::Keypair::generate_ed25519();
-
+fn make_swarm(identity: libp2p_identity::Keypair) -> Swarm<dummy::Behaviour> {
     let transport = MemoryTransport::default()
         .upgrade(Version::V1)
         .authenticate(libp2p_tls::Config::new(&identity).unwrap())

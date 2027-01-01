@@ -39,7 +39,8 @@
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 mod proto {
     include!("generated/mod.rs");
@@ -61,6 +62,9 @@ pub mod rsa;
 #[cfg(feature = "secp256k1")]
 pub mod secp256k1;
 
+#[cfg(feature = "mldsa")]
+pub mod mldsa;
+
 mod error;
 mod keypair;
 #[cfg(feature = "peerid")]
@@ -70,7 +74,8 @@ mod peer_id;
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 impl zeroize::Zeroize for proto::PrivateKey {
     fn zeroize(&mut self) {
@@ -82,7 +87,8 @@ impl zeroize::Zeroize for proto::PrivateKey {
     feature = "ecdsa",
     feature = "secp256k1",
     feature = "ed25519",
-    feature = "rsa"
+    feature = "rsa",
+    feature = "mldsa"
 ))]
 impl From<&PublicKey> for proto::PublicKey {
     fn from(key: &PublicKey) -> Self {
@@ -110,6 +116,11 @@ impl From<&PublicKey> for proto::PublicKey {
                 r#type: proto::KeyType::Ecdsa as i32,
                 data: key.encode_der(),
             },
+            #[cfg(feature = "mldsa")]
+            keypair::PublicKeyInner::Mldsa(key) => proto::PublicKey {
+                r#type: proto::KeyType::Pkix as i32,
+                data: key.encode_der(),
+            },
         }
     }
 }
@@ -127,6 +138,9 @@ pub enum KeyType {
     RSA,
     Secp256k1,
     Ecdsa,
+    /// ML-DSA (FIPS 204), any parameter set. **Experimental.**
+    #[cfg(feature = "mldsa")]
+    MlDsa,
 }
 
 impl std::fmt::Display for KeyType {
@@ -136,6 +150,8 @@ impl std::fmt::Display for KeyType {
             KeyType::RSA => f.write_str("RSA"),
             KeyType::Secp256k1 => f.write_str("Secp256k1"),
             KeyType::Ecdsa => f.write_str("Ecdsa"),
+            #[cfg(feature = "mldsa")]
+            KeyType::MlDsa => f.write_str("ML-DSA"),
         }
     }
 }

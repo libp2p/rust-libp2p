@@ -20,6 +20,8 @@ pub enum KeyType {
     Ed25519 = 1,
     Secp256k1 = 2,
     Ecdsa = 3,
+    Pkix = 64,
+    Pkcs8 = 65,
 }
 impl KeyType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -32,6 +34,8 @@ impl KeyType {
             Self::Ed25519 => "Ed25519",
             Self::Secp256k1 => "Secp256k1",
             Self::Ecdsa => "ECDSA",
+            Self::Pkix => "PKIX",
+            Self::Pkcs8 => "PKCS8",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -41,6 +45,8 @@ impl KeyType {
             "Ed25519" => Some(Self::Ed25519),
             "Secp256k1" => Some(Self::Secp256k1),
             "ECDSA" => Some(Self::Ecdsa),
+            "PKIX" => Some(Self::Pkix),
+            "PKCS8" => Some(Self::Pkcs8),
             _ => None,
         }
     }

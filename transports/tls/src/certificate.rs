@@ -534,6 +534,25 @@ mod tests {
         assert_eq!(keypair.public(), parsed_cert.extension.public_key);
     }
 
+    #[test]
+    fn certificate_with_mldsa_identity_yields_its_peer_id() {
+        use identity::mldsa::ParameterSet;
+
+        for parameter_set in [
+            ParameterSet::MlDsa44,
+            ParameterSet::MlDsa65,
+            ParameterSet::MlDsa87,
+        ] {
+            let keypair = identity::Keypair::generate_mldsa(parameter_set);
+
+            let (cert, _) = generate(&keypair).unwrap();
+            let parsed_cert = parse(&cert).unwrap();
+
+            assert_eq!(parsed_cert.peer_id(), keypair.public().to_peer_id());
+            assert_eq!(keypair.public(), parsed_cert.extension.public_key);
+        }
+    }
+
     macro_rules! check_cert {
         ($name:ident, $path:literal, $scheme:path) => {
             #[test]
