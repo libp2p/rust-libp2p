@@ -1,5 +1,9 @@
 ## 0.11.0-alpha
 
+- Accept webrtc-direct v2 (no SDP munging) next to v1 on the same port, so Chromium with the
+  `WebRTC-NoSdpMangleUfrag` field trial can dial a server.
+  See [PR 6841](https://github.com/libp2p/rust-libp2p/pull/6841).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 

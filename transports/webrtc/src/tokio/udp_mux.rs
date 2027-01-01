@@ -53,7 +53,10 @@ const RECEIVE_MTU: usize = 8192;
 #[derive(Debug)]
 pub(crate) struct NewAddr {
     pub(crate) addr: SocketAddr,
-    pub(crate) ufrag: String,
+    /// Our ufrag as the remote put it in the STUN `USERNAME` (the part before `:`).
+    pub(crate) server_ufrag: String,
+    /// The remote's own ufrag (the part after `:`).
+    pub(crate) client_ufrag: String,
 }
 
 /// An event emitted by [`UDPMuxNewAddr`] when it's polled.
@@ -358,16 +361,21 @@ impl UDPMuxNewAddr {
                             match conn {
                                 None => {
                                     if !self.new_addrs.contains(&addr) {
-                                        match ufrag_from_stun_message(read.filled(), false) {
-                                            Ok(ufrag) => {
+                                        match ufrags_from_stun_message(read.filled()) {
+                                            Ok((server_ufrag, client_ufrag)) => {
                                                 tracing::trace!(
                                                     address=%&addr,
-                                                    %ufrag,
+                                                    %server_ufrag,
+                                                    %client_ufrag,
                                                     "Notifying about new address from ufrag",
                                                 );
                                                 self.new_addrs.insert(addr);
                                                 return Poll::Ready(UDPMuxEvent::NewAddr(
-                                                    NewAddr { addr, ufrag },
+                                                    NewAddr {
+                                                        addr,
+                                                        server_ufrag,
+                                                        client_ufrag,
+                                                    },
                                                 ));
                                             }
                                             Err(e) => {
@@ -533,9 +541,40 @@ impl UDPMuxWriter for UdpMuxWriterHandle {
     }
 }
 
+/// Gets both ufrags from a STUN binding request, `USERNAME` = `server_ufrag:client_ufrag`
+/// (RFC 8445, section 7.2.2), split on the first `:`. Both must be valid ICE ufrags (RFC 8839,
+/// section 5.4): they end up in an SDP, so no other bytes may pass.
+fn ufrags_from_stun_message(buffer: &[u8]) -> Result<(String, String), Error> {
+    let username = username_from_stun_message(buffer)?;
+    let Some((server, client)) = username.split_once(':') else {
+        return Err(Error::Other("STUN USERNAME without ':'".into()));
+    };
+    if !crate::tokio::sdp::is_ice_ufrag(server) || !crate::tokio::sdp::is_ice_ufrag(client) {
+        return Err(Error::Other(
+            "STUN USERNAME is not a pair of ICE ufrags".into(),
+        ));
+    }
+    Ok((server.to_owned(), client.to_owned()))
+}
+
 /// Gets the ufrag from the given STUN message or returns an error, if failed to decode or the
 /// username attribute is not present.
 fn ufrag_from_stun_message(buffer: &[u8], local_ufrag: bool) -> Result<String, Error> {
+    let s = username_from_stun_message(buffer)?;
+    // s is a combination of the local_ufrag and the remote ufrag separated by `:`.
+    let res = if local_ufrag {
+        s.split(':').next()
+    } else {
+        s.split(':').next_back()
+    };
+    match res {
+        Some(s) => Ok(s.to_owned()),
+        None => Err(Error::Other("can't get ufrag from username".into())),
+    }
+}
+
+/// The `USERNAME` attribute of a STUN message.
+fn username_from_stun_message(buffer: &[u8]) -> Result<String, Error> {
     let (result, message) = {
         let mut m = STUNMessage::new();
 
@@ -550,25 +589,13 @@ fn ufrag_from_stun_message(buffer: &[u8], local_ufrag: bool) -> Result<String, E
             return Err(Error::Other("no username attribute in STUN message".into()));
         }
 
-        match String::from_utf8(attr.value) {
+        String::from_utf8(attr.value).map_err(|err| {
             // Per the RFC this shouldn't happen
             // https://datatracker.ietf.org/doc/html/rfc5389#section-15.3
-            Err(err) => Err(Error::Other(format!(
+            Error::Other(format!(
                 "failed to decode USERNAME from STUN message as UTF-8: {err}"
-            ))),
-            Ok(s) => {
-                // s is a combination of the local_ufrag and the remote ufrag separated by `:`.
-                let res = if local_ufrag {
-                    s.split(':').next()
-                } else {
-                    s.split(':').next_back()
-                };
-                match res {
-                    Some(s) => Ok(s.to_owned()),
-                    None => Err(Error::Other("can't get ufrag from username".into())),
-                }
-            }
-        }
+            ))
+        })
     }
 }
 
