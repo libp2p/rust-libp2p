@@ -3,6 +3,11 @@
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 
+- Round remaining record TTL up to whole seconds and saturate at `u32::MAX` when encoding wire
+  records so sub-second lifetimes are not sent as `0` ("does not expire") and long lifetimes do
+  not wrap.
+  Fixes [#6880](https://github.com/libp2p/rust-libp2p/issues/6880).
+
 <!-- Update to libp2p-swarm v0.49.0 -->
 
 ## 0.49.0
