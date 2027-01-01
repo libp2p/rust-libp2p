@@ -20,7 +20,7 @@ libp2p-swarm = { workspace = true }
 libp2p-identity = { workspace = true }
 prost-codec = { workspace = true }
 prost = { workspace = true }
-smallvec = "1.15"
+smallvec = "2.0"
 thiserror = { workspace = true }
 tracing = { workspace = true }
 either = "1.16"

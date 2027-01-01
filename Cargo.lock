@@ -1325,7 +1325,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2100,7 +2100,7 @@ dependencies = [
  "parking_lot",
  "rand 0.10.4",
  "resolv-conf",
- "smallvec",
+ "smallvec 1.16.8",
  "system-configuration",
  "thiserror 2.0.21",
  "tokio",
@@ -2238,7 +2238,7 @@ dependencies = [
  "httpdate",
  "itoa",
  "pin-project-lite",
- "smallvec",
+ "smallvec 1.16.8",
  "tokio",
  "want",
 ]
@@ -2288,7 +2288,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "system-configuration",
  "tokio",
  "tower-service",
@@ -2333,7 +2333,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec",
+ "smallvec 1.16.8",
  "zerovec",
 ]
 
@@ -2396,7 +2396,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
 ]
 
@@ -2968,7 +2968,7 @@ dependencies = [
  "libp2p-core",
  "libp2p-identity",
  "parking_lot",
- "smallvec",
+ "smallvec 2.0.0",
  "tokio",
  "tracing",
  "tracing-test",
@@ -2989,7 +2989,7 @@ dependencies = [
  "prost",
  "prost-codec",
  "rand 0.10.4",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3042,7 +3042,7 @@ dependencies = [
  "libp2p-swarm-test",
  "prost",
  "prost-codec",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3099,7 +3099,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "sha2 0.11.1",
- "smallvec",
+ "smallvec 2.0.0",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3120,7 +3120,7 @@ dependencies = [
  "libp2p-swarm",
  "libp2p-swarm-test",
  "rand 0.10.4",
- "smallvec",
+ "smallvec 2.0.0",
  "socket2 0.6.5",
  "tokio",
  "tracing",
@@ -3179,7 +3179,7 @@ dependencies = [
  "parking_lot",
  "quickcheck-ext",
  "rand 0.10.4",
- "smallvec",
+ "smallvec 2.0.0",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3416,7 +3416,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "smallvec",
+ "smallvec 2.0.0",
  "tokio",
  "tokio-util",
  "tracing",
@@ -3479,7 +3479,7 @@ dependencies = [
  "multistream-select",
  "quickcheck-ext",
  "rand 0.10.4",
- "smallvec",
+ "smallvec 2.0.0",
  "tokio",
  "tracing",
  "tracing-test",
@@ -3987,7 +3987,7 @@ dependencies = [
  "equivalent",
  "parking_lot",
  "portable-atomic",
- "smallvec",
+ "smallvec 1.16.8",
  "tagptr",
  "uuid",
 ]
@@ -4052,7 +4052,7 @@ dependencies = [
  "pin-project",
  "quickcheck-ext",
  "rw-stream-sink",
- "smallvec",
+ "smallvec 2.0.0",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4456,7 +4456,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall",
- "smallvec",
+ "smallvec 1.16.8",
  "windows-link 0.2.1",
 ]
 
@@ -4934,7 +4934,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4974,7 +4974,7 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -5924,9 +5924,15 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.0"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "smol_str"
@@ -6208,7 +6214,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -6662,7 +6668,7 @@ checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
 dependencies = [
  "js-sys",
  "opentelemetry",
- "smallvec",
+ "smallvec 1.16.8",
  "tracing",
  "tracing-core",
  "tracing-log",
@@ -6681,7 +6687,7 @@ dependencies = [
  "once_cell",
  "regex-automata",
  "sharded-slab",
- "smallvec",
+ "smallvec 1.16.8",
  "thread_local",
  "tracing",
  "tracing-core",
