@@ -1,5 +1,8 @@
 ## 0.11.0-alpha
 
+- Register the data channel handler before the handshake, so that a stream the remote opens early is not lost.
+  See [PR 6906](https://github.com/libp2p/rust-libp2p/pull/6906).
+
 - Raise MSRV to 1.89.0.
   See [PR 6777](https://github.com/libp2p/rust-libp2p/pull/6777).
 

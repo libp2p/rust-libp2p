@@ -41,7 +41,10 @@ use webrtc::{
     peer_connection::{RTCPeerConnection, configuration::RTCConfiguration},
 };
 
-use crate::tokio::{Connection, error::Error, sdp, sdp::random_ufrag, stream::Stream};
+use crate::tokio::{
+    Connection, connection::IncomingDataChannels, error::Error, sdp, sdp::random_ufrag,
+    stream::Stream,
+};
 
 /// Creates a new outbound WebRTC connection.
 #[allow(clippy::result_large_err)]
@@ -56,6 +59,8 @@ pub(crate) async fn outbound(
     tracing::debug!(address=%addr, "new outbound connection to address");
 
     let (peer_connection, ufrag) = new_outbound_connection(addr, config, udp_mux).await?;
+    // Before the remote can open anything: see `IncomingDataChannels`.
+    let incoming = IncomingDataChannels::listen(&peer_connection).await;
     let noise_channel_open_rx = create_noise_data_channel(&peer_connection).await?;
 
     let offer = peer_connection.create_offer(None).await?;
@@ -75,7 +80,7 @@ pub(crate) async fn outbound(
     )
     .await?;
 
-    Ok((peer_id, Connection::new(peer_connection).await))
+    Ok((peer_id, Connection::new(peer_connection, incoming)))
 }
 
 /// Creates a new inbound WebRTC connection.
@@ -91,6 +96,9 @@ pub(crate) async fn inbound(
     tracing::debug!(address=%addr, ufrag=%remote_ufrag, "new inbound connection from address");
 
     let peer_connection = new_inbound_connection(addr, config, udp_mux, &remote_ufrag).await?;
+    // Before the remote can open anything: a browser opens its first stream as soon as its side
+    // of the Noise handshake is done, possibly before ours is (see `IncomingDataChannels`).
+    let incoming = IncomingDataChannels::listen(&peer_connection).await;
     let noise_channel_open_rx = create_noise_data_channel(&peer_connection).await?;
 
     let offer = sdp::offer(addr, &remote_ufrag);
@@ -111,7 +119,7 @@ pub(crate) async fn inbound(
     )
     .await?;
 
-    Ok((peer_id, Connection::new(peer_connection).await))
+    Ok((peer_id, Connection::new(peer_connection, incoming)))
 }
 
 #[allow(clippy::result_large_err)]

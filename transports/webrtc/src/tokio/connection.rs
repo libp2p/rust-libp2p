@@ -70,20 +70,38 @@ pub struct Connection {
 
 impl Unpin for Connection {}
 
-impl Connection {
-    /// Creates a new connection.
-    pub(crate) async fn new(rtc_conn: RTCPeerConnection) -> Self {
+/// The data channels the remote opens, collected from the moment [`IncomingDataChannels::listen`]
+/// registered the handler until a [`Connection`] takes them over.
+///
+/// webrtc-rs accepts a data channel the remote opens even when no handler is registered, and
+/// then never reports it. The remote may open its first stream as soon as its side of the Noise
+/// handshake is done, which can be before this side has finished its own: the handler must be in
+/// place before the handshake starts, or that stream is lost and the remote waits on it until it
+/// times out.
+pub(crate) struct IncomingDataChannels(mpsc::Receiver<Arc<DetachedDataChannel>>);
+
+impl IncomingDataChannels {
+    /// Registers the handler. Call it before the remote can open data channels, i.e. before the
+    /// remote description is set.
+    pub(crate) async fn listen(rtc_conn: &RTCPeerConnection) -> Self {
         let (data_channel_tx, data_channel_rx) = mpsc::channel(MAX_DATA_CHANNELS_IN_FLIGHT);
 
         Connection::register_incoming_data_channels_handler(
-            &rtc_conn,
+            rtc_conn,
             Arc::new(FutMutex::new(data_channel_tx)),
         )
         .await;
 
+        Self(data_channel_rx)
+    }
+}
+
+impl Connection {
+    /// Creates a new connection; `incoming` holds the data channels the remote opened before.
+    pub(crate) fn new(rtc_conn: RTCPeerConnection, incoming: IncomingDataChannels) -> Self {
         Self {
             peer_conn: Arc::new(FutMutex::new(rtc_conn)),
-            incoming_data_channels_rx: data_channel_rx,
+            incoming_data_channels_rx: incoming.0,
             outbound_fut: None,
             close_fut: None,
             drop_listeners: FuturesUnordered::default(),
@@ -303,4 +321,111 @@ pub(crate) async fn register_data_channel_open_handler(
             })
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::{IpAddr, Ipv4Addr},
+        time::Duration,
+    };
+
+    use futures::future::poll_fn;
+    use webrtc::{
+        api::{APIBuilder, setting_engine::SettingEngine},
+        data_channel::data_channel_init::RTCDataChannelInit,
+        ice::{mdns::MulticastDnsMode, network_type::NetworkType},
+        peer_connection::configuration::RTCConfiguration,
+    };
+
+    use super::*;
+
+    /// A peer connection that only uses 127.0.0.1 and can detach data channels, as ours do.
+    async fn peer() -> RTCPeerConnection {
+        let mut se = SettingEngine::default();
+        se.detach_data_channels();
+        se.set_include_loopback_candidate(true);
+        se.set_network_types(vec![NetworkType::Udp4]);
+        se.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        se.set_ip_filter(Box::new(|ip| ip == IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        APIBuilder::new()
+            .with_setting_engine(se)
+            .build()
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap()
+    }
+
+    /// Offer and answer between two peer connections of this process. Both have the
+    /// pre-negotiated channel 0, as for the Noise handshake, so the offer has an SCTP section.
+    async fn connect(offerer: &RTCPeerConnection, answerer: &RTCPeerConnection) {
+        for pc in [offerer, answerer] {
+            pc.create_data_channel(
+                "",
+                Some(RTCDataChannelInit {
+                    negotiated: Some(0),
+                    ..RTCDataChannelInit::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let offer = offerer.create_offer(None).await.unwrap();
+        let mut gathered = offerer.gathering_complete_promise().await;
+        offerer.set_local_description(offer).await.unwrap();
+        let _ = gathered.recv().await;
+        answerer
+            .set_remote_description(offerer.local_description().await.unwrap())
+            .await
+            .unwrap();
+        let answer = answerer.create_answer(None).await.unwrap();
+        let mut gathered = answerer.gathering_complete_promise().await;
+        answerer.set_local_description(answer).await.unwrap();
+        let _ = gathered.recv().await;
+        offerer
+            .set_remote_description(answerer.local_description().await.unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Opens a data channel from `from` and waits until `to` has accepted it (webrtc-rs
+    /// reports `on_data_channel_opened` after it offered the channel to the handler, if any).
+    async fn open_stream(from: &RTCPeerConnection, to: &RTCPeerConnection) {
+        let (tx, rx) = oneshot::channel();
+        let tx = std::sync::Mutex::new(Some(tx));
+        to.sctp().on_data_channel_opened(Box::new(move |_| {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            Box::pin(async {})
+        }));
+        from.create_data_channel("", None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), rx)
+            .await
+            .expect("the other side did not accept the data channel")
+            .unwrap();
+    }
+
+    /// A browser opens its first stream as soon as its side of the Noise handshake is done,
+    /// which can be before the server has built its `Connection`. That stream must still
+    /// reach `poll_inbound`; webrtc-rs drops a data channel it accepted without a handler.
+    #[tokio::test]
+    async fn a_stream_opened_before_the_connection_exists_is_not_lost() {
+        let (browser, server) = (peer().await, peer().await);
+        // Where `upgrade::inbound` and `upgrade::outbound` register it: before the handshake.
+        let incoming = IncomingDataChannels::listen(&server).await;
+        connect(&browser, &server).await;
+
+        // The remote's stream is open (accepted by the server) while the handshake still runs.
+        open_stream(&browser, &server).await;
+        let mut connection = Connection::new(server, incoming);
+
+        let stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            poll_fn(|cx| Pin::new(&mut connection).poll_inbound(cx)),
+        )
+        .await
+        .expect("the stream opened before the connection was built never reached it");
+        assert!(stream.is_ok());
+    }
 }
